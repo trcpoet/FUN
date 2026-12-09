@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-10-02T09:16:05.397Z
+-- Generated: 2026-12-09T23:36:45.900Z
 
 set search_path = public;
 
@@ -366,6 +366,117 @@ create table if not exists public.saved_venues (
   created_at timestamp with time zone default now() not null
 );
 
+create table if not exists public.shop_brands (
+  id text not null,
+  name text not null,
+  tagline text
+);
+
+create table if not exists public.shop_cart_items (
+  user_id uuid not null,
+  variant_id uuid not null,
+  quantity smallint not null,
+  updated_at timestamp with time zone default now() not null
+);
+
+create table if not exists public.shop_categories (
+  id text not null,
+  name text not null,
+  parent_id text,
+  sort smallint default 0 not null
+);
+
+create table if not exists public.shop_colorways (
+  id uuid default gen_random_uuid() not null,
+  product_id uuid not null,
+  name text not null,
+  color_family text not null,
+  swatch_hex text not null,
+  sort smallint default 0 not null
+);
+
+create table if not exists public.shop_images (
+  id uuid default gen_random_uuid() not null,
+  product_id uuid not null,
+  colorway_id uuid,
+  path text not null,
+  alt text default ''::text not null,
+  sort smallint default 0 not null
+);
+
+create table if not exists public.shop_order_items (
+  id bigint not null,
+  order_id uuid not null,
+  variant_id uuid,
+  product_id uuid,
+  product_slug text not null,
+  product_name text not null,
+  colorway_name text not null,
+  size text not null,
+  image_path text,
+  unit_price_cents integer not null,
+  quantity smallint not null,
+  line_total_cents integer not null
+);
+
+create table if not exists public.shop_orders (
+  id uuid default gen_random_uuid() not null,
+  user_id uuid,
+  status text default 'pending'::text not null,
+  currency text default 'usd'::text not null,
+  subtotal_cents integer not null,
+  shipping_cents integer default 0 not null,
+  tax_cents integer default 0 not null,
+  total_cents integer default 0 not null,
+  item_count integer not null,
+  email text,
+  shipping_name text,
+  shipping_address jsonb,
+  shipping_method text,
+  stripe_session_id text,
+  stripe_payment_intent text,
+  expires_at timestamp with time zone not null,
+  paid_at timestamp with time zone,
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null
+);
+
+create table if not exists public.shop_products (
+  id uuid default gen_random_uuid() not null,
+  slug text not null,
+  name text not null,
+  subtitle text,
+  description text default ''::text not null,
+  details text[] default '{}'::text[] not null,
+  category_id text not null,
+  brand_id text not null,
+  gender text default 'unisex'::text not null,
+  sports text[] default '{}'::text[] not null,
+  is_published boolean default true not null,
+  is_featured boolean default false not null,
+  created_at timestamp with time zone default now() not null,
+  updated_at timestamp with time zone default now() not null,
+  search tsvector generated always as (shop_product_search_doc(name, subtitle, description, sports)) stored
+);
+
+create table if not exists public.shop_variants (
+  id uuid default gen_random_uuid() not null,
+  product_id uuid not null,
+  colorway_id uuid not null,
+  size text not null,
+  size_sort smallint default 0 not null,
+  sku text not null,
+  price_cents integer not null,
+  sale_price_cents integer,
+  stock integer default 0 not null
+);
+
+create table if not exists public.shop_wishlist (
+  user_id uuid not null,
+  product_id uuid not null,
+  created_at timestamp with time zone default now() not null
+);
+
 create table if not exists public.status_comments (
   id uuid default gen_random_uuid() not null,
   created_at timestamp with time zone default now() not null,
@@ -552,6 +663,26 @@ alter table public.push_notifications_sent add constraint push_notifications_sen
 
 alter table public.saved_venues add constraint saved_venues_pkey PRIMARY KEY (user_id, venue_id);
 
+alter table public.shop_brands add constraint shop_brands_pkey PRIMARY KEY (id);
+
+alter table public.shop_cart_items add constraint shop_cart_items_pkey PRIMARY KEY (user_id, variant_id);
+
+alter table public.shop_categories add constraint shop_categories_pkey PRIMARY KEY (id);
+
+alter table public.shop_colorways add constraint shop_colorways_pkey PRIMARY KEY (id);
+
+alter table public.shop_images add constraint shop_images_pkey PRIMARY KEY (id);
+
+alter table public.shop_order_items add constraint shop_order_items_pkey PRIMARY KEY (id);
+
+alter table public.shop_orders add constraint shop_orders_pkey PRIMARY KEY (id);
+
+alter table public.shop_products add constraint shop_products_pkey PRIMARY KEY (id);
+
+alter table public.shop_variants add constraint shop_variants_pkey PRIMARY KEY (id);
+
+alter table public.shop_wishlist add constraint shop_wishlist_pkey PRIMARY KEY (user_id, product_id);
+
 alter table public.spatial_ref_sys add constraint spatial_ref_sys_pkey PRIMARY KEY (srid);
 
 alter table public.status_comments add constraint status_comments_pkey PRIMARY KEY (id);
@@ -593,6 +724,20 @@ alter table public.game_participants add constraint game_participants_game_id_us
 alter table public.game_results add constraint game_results_game_id_key UNIQUE (game_id);
 
 alter table public.legal_acceptances add constraint legal_acceptances_user_id_document_version_key UNIQUE (user_id, document, version);
+
+alter table public.shop_colorways add constraint shop_colorways_id_product_id_key UNIQUE (id, product_id);
+
+alter table public.shop_colorways add constraint shop_colorways_product_id_name_key UNIQUE (product_id, name);
+
+alter table public.shop_images add constraint shop_images_product_id_path_key UNIQUE (product_id, path);
+
+alter table public.shop_orders add constraint shop_orders_stripe_session_id_key UNIQUE (stripe_session_id);
+
+alter table public.shop_products add constraint shop_products_slug_key UNIQUE (slug);
+
+alter table public.shop_variants add constraint shop_variants_colorway_id_size_key UNIQUE (colorway_id, size);
+
+alter table public.shop_variants add constraint shop_variants_sku_key UNIQUE (sku);
 
 alter table public.user_badges add constraint user_badges_user_id_badge_id_key UNIQUE (user_id, badge_id);
 
@@ -641,6 +786,46 @@ alter table public.profile_locations add constraint profile_locations_visibility
 alter table public.profile_private add constraint profile_private_country_check CHECK ((country ~ '^[A-Z]{2}$'::text));
 
 alter table public.profiles add constraint profiles_gender_check CHECK (((gender IS NULL) OR (gender = ANY (ARRAY['man'::text, 'woman'::text, 'nonbinary'::text]))));
+
+alter table public.shop_brands add constraint shop_brands_id_check CHECK ((id ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text));
+
+alter table public.shop_cart_items add constraint shop_cart_items_quantity_check CHECK (((quantity >= 1) AND (quantity <= 10)));
+
+alter table public.shop_categories add constraint shop_categories_id_check CHECK ((id ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text));
+
+alter table public.shop_colorways add constraint shop_colorways_color_family_check CHECK ((color_family = ANY (ARRAY['black'::text, 'white'::text, 'grey'::text, 'blue'::text, 'cyan'::text, 'green'::text, 'red'::text, 'orange'::text, 'yellow'::text, 'purple'::text, 'pink'::text, 'brown'::text, 'multi'::text])));
+
+alter table public.shop_colorways add constraint shop_colorways_swatch_hex_check CHECK ((swatch_hex ~ '^#[0-9a-fA-F]{6}$'::text));
+
+alter table public.shop_order_items add constraint shop_order_items_line_total_cents_check CHECK ((line_total_cents > 0));
+
+alter table public.shop_order_items add constraint shop_order_items_quantity_check CHECK (((quantity >= 1) AND (quantity <= 10)));
+
+alter table public.shop_order_items add constraint shop_order_items_unit_price_cents_check CHECK ((unit_price_cents > 0));
+
+alter table public.shop_orders add constraint shop_orders_item_count_check CHECK ((item_count > 0));
+
+alter table public.shop_orders add constraint shop_orders_shipping_cents_check CHECK ((shipping_cents >= 0));
+
+alter table public.shop_orders add constraint shop_orders_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'paid'::text, 'fulfilled'::text, 'cancelled'::text, 'expired'::text, 'needs_review'::text])));
+
+alter table public.shop_orders add constraint shop_orders_subtotal_cents_check CHECK ((subtotal_cents >= 0));
+
+alter table public.shop_orders add constraint shop_orders_tax_cents_check CHECK ((tax_cents >= 0));
+
+alter table public.shop_orders add constraint shop_orders_total_cents_check CHECK ((total_cents >= 0));
+
+alter table public.shop_products add constraint shop_products_gender_check CHECK ((gender = ANY (ARRAY['men'::text, 'women'::text, 'unisex'::text, 'kids'::text])));
+
+alter table public.shop_products add constraint shop_products_name_check CHECK (((length(btrim(name)) >= 1) AND (length(btrim(name)) <= 120)));
+
+alter table public.shop_products add constraint shop_products_slug_check CHECK ((slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text));
+
+alter table public.shop_variants add constraint shop_variants_check CHECK (((sale_price_cents IS NULL) OR ((sale_price_cents > 0) AND (sale_price_cents < price_cents))));
+
+alter table public.shop_variants add constraint shop_variants_price_cents_check CHECK (((price_cents >= 1) AND (price_cents <= 10000000)));
+
+alter table public.shop_variants add constraint shop_variants_stock_check CHECK ((stock >= 0));
 
 alter table public.spatial_ref_sys add constraint spatial_ref_sys_srid_check CHECK (((srid > 0) AND (srid <= 998999)));
 
@@ -763,6 +948,36 @@ alter table public.push_notifications_sent add constraint push_notifications_sen
 alter table public.push_notifications_sent add constraint push_notifications_sent_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.saved_venues add constraint saved_venues_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+alter table public.shop_cart_items add constraint shop_cart_items_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+alter table public.shop_cart_items add constraint shop_cart_items_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES shop_variants(id) ON DELETE CASCADE;
+
+alter table public.shop_categories add constraint shop_categories_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES shop_categories(id) ON DELETE RESTRICT;
+
+alter table public.shop_colorways add constraint shop_colorways_product_id_fkey FOREIGN KEY (product_id) REFERENCES shop_products(id) ON DELETE CASCADE;
+
+alter table public.shop_images add constraint shop_images_colorway_id_fkey FOREIGN KEY (colorway_id) REFERENCES shop_colorways(id) ON DELETE CASCADE;
+
+alter table public.shop_images add constraint shop_images_product_id_fkey FOREIGN KEY (product_id) REFERENCES shop_products(id) ON DELETE CASCADE;
+
+alter table public.shop_order_items add constraint shop_order_items_order_id_fkey FOREIGN KEY (order_id) REFERENCES shop_orders(id) ON DELETE CASCADE;
+
+alter table public.shop_order_items add constraint shop_order_items_product_id_fkey FOREIGN KEY (product_id) REFERENCES shop_products(id) ON DELETE SET NULL;
+
+alter table public.shop_order_items add constraint shop_order_items_variant_id_fkey FOREIGN KEY (variant_id) REFERENCES shop_variants(id) ON DELETE SET NULL;
+
+alter table public.shop_orders add constraint shop_orders_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE SET NULL;
+
+alter table public.shop_products add constraint shop_products_brand_id_fkey FOREIGN KEY (brand_id) REFERENCES shop_brands(id);
+
+alter table public.shop_products add constraint shop_products_category_id_fkey FOREIGN KEY (category_id) REFERENCES shop_categories(id);
+
+alter table public.shop_variants add constraint shop_variants_colorway_id_product_id_fkey FOREIGN KEY (colorway_id, product_id) REFERENCES shop_colorways(id, product_id) ON DELETE CASCADE;
+
+alter table public.shop_wishlist add constraint shop_wishlist_product_id_fkey FOREIGN KEY (product_id) REFERENCES shop_products(id) ON DELETE CASCADE;
+
+alter table public.shop_wishlist add constraint shop_wishlist_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.status_comments add constraint status_comments_status_id_fkey FOREIGN KEY (status_id) REFERENCES user_statuses(id) ON DELETE CASCADE;
 
@@ -924,6 +1139,28 @@ CREATE INDEX IF NOT EXISTS push_notifications_sent_sent_at_idx ON public.push_no
 
 CREATE INDEX IF NOT EXISTS saved_venues_venue_idx ON public.saved_venues USING btree (venue_id);
 
+CREATE INDEX IF NOT EXISTS shop_colorways_product_idx ON public.shop_colorways USING btree (product_id, sort);
+
+CREATE INDEX IF NOT EXISTS shop_images_product_idx ON public.shop_images USING btree (product_id, colorway_id, sort);
+
+CREATE INDEX IF NOT EXISTS shop_order_items_order_idx ON public.shop_order_items USING btree (order_id);
+
+CREATE INDEX IF NOT EXISTS shop_order_items_variant_idx ON public.shop_order_items USING btree (variant_id);
+
+CREATE INDEX IF NOT EXISTS shop_orders_pending_idx ON public.shop_orders USING btree (expires_at) WHERE (status = 'pending'::text);
+
+CREATE INDEX IF NOT EXISTS shop_orders_user_idx ON public.shop_orders USING btree (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS shop_products_category_idx ON public.shop_products USING btree (category_id);
+
+CREATE INDEX IF NOT EXISTS shop_products_name_trgm_idx ON public.shop_products USING gin (name gin_trgm_ops);
+
+CREATE INDEX IF NOT EXISTS shop_products_search_idx ON public.shop_products USING gin (search);
+
+CREATE INDEX IF NOT EXISTS shop_products_sports_idx ON public.shop_products USING gin (sports);
+
+CREATE INDEX IF NOT EXISTS shop_variants_product_idx ON public.shop_variants USING btree (product_id);
+
 CREATE INDEX IF NOT EXISTS status_comments_status_created_idx ON public.status_comments USING btree (status_id, created_at);
 
 CREATE INDEX IF NOT EXISTS status_comments_user_id_idx ON public.status_comments USING btree (user_id);
@@ -1048,6 +1285,41 @@ begin
     end if;
   end loop;
 end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public._shop_variant_lines(p_variant_ids uuid[])
+ RETURNS TABLE(variant_id uuid, product_id uuid, slug text, product_name text, colorway_id uuid, colorway_name text, swatch_hex text, size text, price_cents integer, sale_price_cents integer, available integer, image_path text, image_alt text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+  select
+    v.id,
+    p.id,
+    p.slug,
+    p.name,
+    cw.id,
+    cw.name,
+    cw.swatch_hex,
+    v.size,
+    v.price_cents,
+    v.sale_price_cents,
+    a.available,
+    img.path,
+    img.alt
+  from public.shop_variants v
+  join public.shop_products p   on p.id = v.product_id and p.is_published
+  join public.shop_colorways cw on cw.id = v.colorway_id
+  join public.shop_variant_availability a on a.variant_id = v.id
+  left join lateral (
+    select i.path, i.alt
+      from public.shop_images i
+     where i.product_id = p.id
+       and (i.colorway_id = cw.id or i.colorway_id is null)
+     order by (i.colorway_id is null), i.sort
+     limit 1
+  ) img on true
+  where v.id = any (p_variant_ids);
 $function$;
 
 CREATE OR REPLACE FUNCTION public.add_game_comment(p_game_id uuid, p_body text)
@@ -2662,6 +2934,26 @@ AS $function$
   where me.uid is not null;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_my_cart()
+ RETURNS TABLE(variant_id uuid, quantity integer, product_id uuid, slug text, product_name text, colorway_id uuid, colorway_name text, swatch_hex text, size text, price_cents integer, sale_price_cents integer, available integer, image_path text, image_alt text, updated_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select
+    c.variant_id, c.quantity::integer,
+    l.product_id, l.slug, l.product_name, l.colorway_id, l.colorway_name, l.swatch_hex,
+    l.size, l.price_cents, l.sale_price_cents, l.available, l.image_path, l.image_alt,
+    c.updated_at
+  from public.shop_cart_items c
+  join public._shop_variant_lines(
+         array(select ci.variant_id from public.shop_cart_items ci
+                where ci.user_id = (select auth.uid()))
+       ) l on l.variant_id = c.variant_id
+  where c.user_id = (select auth.uid())
+  order by c.updated_at desc;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_my_dm_inbox()
  RETURNS TABLE(thread_id uuid, other_user_id uuid, display_name text, avatar_url text, last_message_body text, last_message_at timestamp with time zone)
  LANGUAGE sql
@@ -2808,6 +3100,73 @@ AS $function$
             ) desc nulls last;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_my_order(p_order_id uuid)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select jsonb_build_object(
+    'id',               o.id,
+    'status',           case when o.status = 'pending' and o.expires_at <= now() then 'expired' else o.status end,
+    'created_at',       o.created_at,
+    'paid_at',          o.paid_at,
+    'currency',         o.currency,
+    'subtotal_cents',   o.subtotal_cents,
+    'shipping_cents',   o.shipping_cents,
+    'tax_cents',        o.tax_cents,
+    'total_cents',      o.total_cents,
+    'item_count',       o.item_count,
+    'email',            o.email,
+    'shipping_name',    o.shipping_name,
+    'shipping_address', o.shipping_address,
+    'shipping_method',  o.shipping_method,
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'variant_id',       oi.variant_id,
+               'product_slug',     oi.product_slug,
+               'product_name',     oi.product_name,
+               'colorway_name',    oi.colorway_name,
+               'size',             oi.size,
+               'image_path',       oi.image_path,
+               'unit_price_cents', oi.unit_price_cents,
+               'quantity',         oi.quantity,
+               'line_total_cents', oi.line_total_cents
+             ) order by oi.id)
+        from public.shop_order_items oi
+       where oi.order_id = o.id
+    ), '[]'::jsonb)
+  )
+  from public.shop_orders o
+  where o.id = p_order_id
+    and o.user_id = (select auth.uid());
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_orders(p_limit integer DEFAULT 20, p_offset integer DEFAULT 0)
+ RETURNS TABLE(id uuid, status text, created_at timestamp with time zone, paid_at timestamp with time zone, currency text, subtotal_cents integer, total_cents integer, item_count integer, first_item_name text, first_image_path text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select
+    o.id, o.status, o.created_at, o.paid_at, o.currency, o.subtotal_cents, o.total_cents, o.item_count,
+    fi.product_name, fi.image_path
+  from public.shop_orders o
+  left join lateral (
+    select oi.product_name, oi.image_path
+      from public.shop_order_items oi
+     where oi.order_id = o.id
+     order by oi.id
+     limit 1
+  ) fi on true
+  where o.user_id = (select auth.uid())
+    and (o.status in ('paid', 'fulfilled', 'needs_review')
+         or (o.status = 'pending' and o.expires_at > now()))
+  order by o.created_at desc
+  limit greatest(1, least(100, coalesce(p_limit, 20)))
+  offset greatest(0, coalesce(p_offset, 0));
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_my_pending_invites()
  RETURNS TABLE(invite_id uuid, game_id uuid, game_title text, invitee_user_id uuid, invitee_display_name text, invitee_avatar_url text, invited_by_user_id uuid, invited_by_display_name text, status text, created_at timestamp with time zone)
  LANGUAGE sql
@@ -2921,6 +3280,35 @@ AS $function$
     ) s
   ) x
   where x.n > 0;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_wishlist()
+ RETURNS TABLE(id uuid, slug text, name text, subtitle text, brand_name text, category_id text, gender text, sports text[], price_cents integer, sale_price_cents integer, effective_min_cents integer, in_stock boolean, colorway_count integer, image_path text, image_alt text, swatches jsonb, is_featured boolean, created_at timestamp with time zone, saved_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select
+    c.id, c.slug, c.name, c.subtitle, c.brand_name, c.category_id, c.gender, c.sports,
+    c.price_cents, c.sale_price_cents, c.effective_min_cents, c.in_stock, c.colorway_count,
+    c.image_path, c.image_alt, c.swatches, c.is_featured, c.created_at,
+    w.created_at as saved_at
+  from public.shop_wishlist w
+  join public.shop_product_cards c on c.id = w.product_id
+  where w.user_id = (select auth.uid())
+  order by w.created_at desc
+  limit 200;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_wishlist_ids()
+ RETURNS uuid[]
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+  select coalesce(array_agg(w.product_id order by w.created_at desc), '{}')
+    from public.shop_wishlist w
+   where w.user_id = (select auth.uid());
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_note_by_id(p_note_id uuid, p_lat double precision DEFAULT NULL::double precision, p_lng double precision DEFAULT NULL::double precision)
@@ -3331,6 +3719,200 @@ AS $function$
     and g.status = 'completed'
   order by coalesce(g.starts_at, g.updated_at, g.created_at) desc nulls last
   limit 25;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_shop_facets(p_category text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with scope as (
+    select c.*
+      from public.shop_product_cards c
+     where p_category is null
+        or c.category_id = p_category
+        or c.category_parent_id = p_category
+  )
+  select jsonb_build_object(
+    'categories', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', cat.id, 'name', cat.name, 'parent_id', cat.parent_id, 'sort', cat.sort,
+               'count', (select count(*) from public.shop_product_cards pc
+                          where pc.category_id = cat.id or pc.category_parent_id = cat.id)
+             ) order by coalesce(par.sort, cat.sort), cat.parent_id nulls first, cat.sort)
+        from public.shop_categories cat
+        left join public.shop_categories par on par.id = cat.parent_id
+    ), '[]'::jsonb),
+    'colors', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.color_family, 'count', x.n) order by x.n desc, x.color_family)
+        from (select cw.color_family, count(distinct cw.product_id) as n
+                from public.shop_colorways cw join scope s on s.id = cw.product_id
+               group by cw.color_family) x
+    ), '[]'::jsonb),
+    'sizes', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.size, 'sort', x.size_sort, 'count', x.n) order by x.size_sort, x.size)
+        from (select v.size, min(v.size_sort) as size_sort, count(distinct v.product_id) as n
+                from public.shop_variants v join scope s on s.id = v.product_id
+               group by v.size) x
+    ), '[]'::jsonb),
+    'sports', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.sport, 'count', x.n) order by x.n desc, x.sport)
+        from (select unnest(s.sports) as sport, count(*) as n from scope s group by 1) x
+    ), '[]'::jsonb),
+    'genders', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.gender, 'count', x.n) order by x.n desc)
+        from (select s.gender, count(*) as n from scope s group by s.gender) x
+    ), '[]'::jsonb),
+    'price', (select jsonb_build_object('min', min(s.effective_min_cents), 'max', max(s.price_cents)) from scope s)
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_shop_home(p_sports text[] DEFAULT NULL::text[])
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select jsonb_build_object(
+    'featured', coalesce((
+      select jsonb_agg(to_jsonb(x) order by x.in_stock desc, x.created_at desc)
+        from (select * from public.shop_product_cards
+               where is_featured
+               order by in_stock desc, created_at desc limit 10) x
+    ), '[]'::jsonb),
+    'new_arrivals', coalesce((
+      select jsonb_agg(to_jsonb(x) order by x.created_at desc)
+        from (select * from public.shop_product_cards
+               order by created_at desc limit 10) x
+    ), '[]'::jsonb),
+    'on_sale', coalesce((
+      select jsonb_agg(to_jsonb(x) order by x.in_stock desc, x.created_at desc)
+        from (select * from public.shop_product_cards
+               where sale_price_cents is not null
+               order by in_stock desc, created_at desc limit 10) x
+    ), '[]'::jsonb),
+    'for_you', case
+      when coalesce(cardinality(p_sports), 0) = 0 then '[]'::jsonb
+      else coalesce((
+        select jsonb_agg(to_jsonb(x) order by x.in_stock desc, x.is_featured desc, x.created_at desc)
+          from (select * from public.shop_product_cards
+                 where sports && p_sports
+                 order by in_stock desc, is_featured desc, created_at desc limit 10) x
+      ), '[]'::jsonb)
+    end,
+    'categories', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', top.id, 'name', top.name, 'count', top.n, 'image_path', top.image_path
+             ) order by top.sort)
+        from (
+          select cat.id, cat.name, cat.sort,
+                 count(pc.id) as n,
+                 (select pc2.image_path from public.shop_product_cards pc2
+                   where (pc2.category_id = cat.id or pc2.category_parent_id = cat.id)
+                     and pc2.image_path is not null
+                   order by pc2.is_featured desc, pc2.created_at desc limit 1) as image_path
+            from public.shop_categories cat
+            left join public.shop_product_cards pc
+              on pc.category_id = cat.id or pc.category_parent_id = cat.id
+           where cat.parent_id is null
+           group by cat.id, cat.name, cat.sort
+        ) top
+       where top.n > 0
+    ), '[]'::jsonb),
+    'sports', coalesce((
+      select jsonb_agg(jsonb_build_object('id', s.sport, 'count', s.n) order by s.n desc, s.sport)
+        from (select unnest(sports) as sport, count(*) as n
+                from public.shop_product_cards group by 1) s
+    ), '[]'::jsonb)
+  );
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_shop_product(p_slug text)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select jsonb_build_object(
+    'id',          p.id,
+    'slug',        p.slug,
+    'name',        p.name,
+    'subtitle',    p.subtitle,
+    'description', p.description,
+    'details',     to_jsonb(p.details),
+    'gender',      p.gender,
+    'sports',      to_jsonb(p.sports),
+    'brand',       jsonb_build_object('id', b.id, 'name', b.name, 'tagline', b.tagline),
+    'category',    jsonb_build_object('id', c.id, 'name', c.name,
+                                      'parent_id', c.parent_id, 'parent_name', pc.name),
+    'images', coalesce((
+      select jsonb_agg(jsonb_build_object('path', i.path, 'alt', i.alt) order by i.sort)
+        from public.shop_images i
+       where i.product_id = p.id and i.colorway_id is null
+    ), '[]'::jsonb),
+    'colorways', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id',           cw.id,
+               'name',         cw.name,
+               'hex',          cw.swatch_hex,
+               'color_family', cw.color_family,
+               'images', coalesce((
+                 select jsonb_agg(jsonb_build_object('path', i.path, 'alt', i.alt) order by i.sort)
+                   from public.shop_images i
+                  where i.colorway_id = cw.id
+               ), '[]'::jsonb),
+               'variants', coalesce((
+                 select jsonb_agg(jsonb_build_object(
+                          'id',               v.id,
+                          'size',             v.size,
+                          'size_sort',        v.size_sort,
+                          'sku',              v.sku,
+                          'price_cents',      v.price_cents,
+                          'sale_price_cents', v.sale_price_cents,
+                          'available',        a.available
+                        ) order by v.size_sort, v.size)
+                   from public.shop_variants v
+                   join public.shop_variant_availability a on a.variant_id = v.id
+                  where v.colorway_id = cw.id
+               ), '[]'::jsonb)
+             ) order by cw.sort)
+        from public.shop_colorways cw
+       where cw.product_id = p.id
+    ), '[]'::jsonb),
+    'related', coalesce((
+      select jsonb_agg(to_jsonb(r) - 'score' order by r.score desc, r.created_at desc)
+        from (
+          select rc.*,
+                 (case when rc.category_id = p.category_id then 3 else 0 end
+                + case when rc.sports && p.sports        then 2 else 0 end
+                + case when rc.brand_id = p.brand_id      then 2 else 0 end
+                + case when rc.gender = p.gender          then 1 else 0 end) as score
+            from public.shop_product_cards rc
+           where rc.id <> p.id
+           order by score desc, rc.in_stock desc, rc.created_at desc
+           limit 8
+        ) r
+    ), '[]'::jsonb)
+  )
+  from public.shop_products p
+  join public.shop_brands b     on b.id = p.brand_id
+  join public.shop_categories c on c.id = p.category_id
+  left join public.shop_categories pc on pc.id = c.parent_id
+  where p.slug = p_slug
+    and p.is_published;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_shop_variants(p_variant_ids uuid[])
+ RETURNS TABLE(variant_id uuid, product_id uuid, slug text, product_name text, colorway_id uuid, colorway_name text, swatch_hex text, size text, price_cents integer, sale_price_cents integer, available integer, image_path text, image_alt text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select *
+    from public._shop_variant_lines(
+      (select coalesce(array_agg(x), '{}') from (select unnest(p_variant_ids) limit 50) t(x))
+    );
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_similar_athletes(lat double precision, lng double precision, radius_km double precision DEFAULT 5, limit_count integer DEFAULT 20)
@@ -4560,6 +5142,460 @@ AS $function$
   limit least(coalesce(nullif(limit_n, 0), 15), 100);
 $function$;
 
+CREATE OR REPLACE FUNCTION public.shop_attach_checkout_session(p_order_id uuid, p_session_id text, p_session_expires_at timestamp with time zone)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  update public.shop_orders
+     set stripe_session_id = p_session_id,
+         expires_at        = greatest(expires_at, p_session_expires_at + interval '5 minutes'),
+         updated_at        = now()
+   where id = p_order_id
+     and status = 'pending'
+     and stripe_session_id is null;
+  if not found then
+    raise exception 'SHOP_ORDER_NOT_PENDING' using errcode = 'P0001';
+  end if;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_create_pending_order(p_user_id uuid, p_items jsonb, p_email text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_tier       text;
+  v_order_id   uuid;
+  v_expires_at timestamptz := now() + interval '35 minutes';
+  v_superseded text[];
+  v_short      jsonb := '[]'::jsonb;
+  v_lines      jsonb := '[]'::jsonb;
+  v_subtotal   integer := 0;
+  v_count      integer := 0;
+  v_ids        uuid[];
+  r            record;
+begin
+  if p_user_id is null then
+    raise exception 'SHOP_NOT_SIGNED_IN' using errcode = '42501';
+  end if;
+
+  -- One definition of the age line for the whole app (fun_age_tier). No birthdate on
+  -- file means the account never finished setup.
+  select public.fun_age_tier(pp.birthdate) into v_tier
+    from public.profile_private pp
+   where pp.user_id = p_user_id;
+  if v_tier is null then
+    raise exception 'SHOP_ACCOUNT_SETUP' using errcode = 'P0001';
+  end if;
+  if v_tier <> 'adult' then
+    raise exception 'SHOP_ADULTS_ONLY' using errcode = 'P0001';
+  end if;
+
+  if jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'SHOP_EMPTY_CART' using errcode = '22023';
+  end if;
+  if jsonb_array_length(p_items) > 30 then
+    raise exception 'SHOP_TOO_MANY_ITEMS' using errcode = '22023';
+  end if;
+  if exists (
+    select 1 from jsonb_array_elements(p_items) e
+     where jsonb_typeof(e) <> 'object'
+        or coalesce(e ->> 'variant_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        or coalesce(e ->> 'quantity', '') !~ '^[0-9]{1,3}$'
+        or (e ->> 'quantity')::int not between 1 and 10
+  ) then
+    raise exception 'SHOP_INVALID_ITEMS' using errcode = '22023';
+  end if;
+
+  -- Starting a new checkout replaces any earlier one of this member's: its
+  -- reservation is released here, and the route expires its Stripe session.
+  with c as (
+    update public.shop_orders o
+       set status = 'cancelled', updated_at = now()
+     where o.user_id = p_user_id and o.status = 'pending'
+     returning o.stripe_session_id
+  )
+  select coalesce(array_agg(c.stripe_session_id) filter (where c.stripe_session_id is not null), '{}')
+    into v_superseded
+    from c;
+
+  select array_agg(distinct (e ->> 'variant_id')::uuid order by (e ->> 'variant_id')::uuid)
+    into v_ids
+    from jsonb_array_elements(p_items) e;
+
+  -- Lock in a fixed order so two checkouts over the same items cannot deadlock.
+  -- Everything below runs as later statements, so it sees any reservation another
+  -- checkout committed while we waited for these locks.
+  perform 1 from public.shop_variants v where v.id = any (v_ids) order by v.id for update;
+
+  for r in
+    select
+      n.variant_id,
+      n.quantity,
+      v.id is not null and p.id is not null as sellable,
+      coalesce(v.sale_price_cents, v.price_cents) as unit_price,
+      v.stock,
+      v.size,
+      p.id   as product_id,
+      p.slug,
+      p.name as product_name,
+      cw.name as colorway_name,
+      (select i.path from public.shop_images i
+        where i.product_id = p.id and (i.colorway_id = cw.id or i.colorway_id is null)
+        order by (i.colorway_id is null), i.sort limit 1) as image_path,
+      coalesce((
+        select sum(oi.quantity)::int
+          from public.shop_order_items oi
+          join public.shop_orders o on o.id = oi.order_id
+         where oi.variant_id = n.variant_id
+           and o.status = 'pending'
+           and o.expires_at > now()
+      ), 0) as reserved
+    from (
+      select (e ->> 'variant_id')::uuid as variant_id,
+             least(10, sum((e ->> 'quantity')::int))::int as quantity
+        from jsonb_array_elements(p_items) e
+       group by 1
+    ) n
+    left join public.shop_variants v   on v.id = n.variant_id
+    left join public.shop_products p   on p.id = v.product_id and p.is_published
+    left join public.shop_colorways cw on cw.id = v.colorway_id
+    order by n.variant_id
+  loop
+    if not r.sellable then
+      v_short := v_short || jsonb_build_object('variant_id', r.variant_id, 'available', 0, 'reason', 'unavailable');
+    elsif r.stock - r.reserved < r.quantity then
+      v_short := v_short || jsonb_build_object(
+        'variant_id', r.variant_id,
+        'available', greatest(0, r.stock - r.reserved),
+        'reason', 'stock');
+    else
+      v_subtotal := v_subtotal + r.unit_price * r.quantity;
+      v_count := v_count + r.quantity;
+      v_lines := v_lines || jsonb_build_object(
+        'variant_id', r.variant_id,
+        'product_id', r.product_id,
+        'product_slug', r.slug,
+        'product_name', r.product_name,
+        'colorway_name', r.colorway_name,
+        'size', r.size,
+        'image_path', r.image_path,
+        'unit_price_cents', r.unit_price,
+        'quantity', r.quantity,
+        'line_total_cents', r.unit_price * r.quantity);
+    end if;
+  end loop;
+
+  if jsonb_array_length(v_short) > 0 then
+    -- The route reads DETAIL to tell the shopper exactly which lines changed.
+    raise exception 'SHOP_OUT_OF_STOCK' using errcode = 'P0001', detail = v_short::text;
+  end if;
+
+  insert into public.shop_orders (user_id, status, subtotal_cents, total_cents, item_count, email, expires_at)
+  values (p_user_id, 'pending', v_subtotal, v_subtotal, v_count, nullif(btrim(coalesce(p_email, '')), ''), v_expires_at)
+  returning id into v_order_id;
+
+  insert into public.shop_order_items (
+    order_id, variant_id, product_id, product_slug, product_name, colorway_name, size,
+    image_path, unit_price_cents, quantity, line_total_cents)
+  select v_order_id,
+         (l ->> 'variant_id')::uuid,
+         (l ->> 'product_id')::uuid,
+         l ->> 'product_slug',
+         l ->> 'product_name',
+         l ->> 'colorway_name',
+         l ->> 'size',
+         l ->> 'image_path',
+         (l ->> 'unit_price_cents')::int,
+         (l ->> 'quantity')::int,
+         (l ->> 'line_total_cents')::int
+    from jsonb_array_elements(v_lines) l;
+
+  return jsonb_build_object(
+    'order_id', v_order_id,
+    'expires_at', v_expires_at,
+    'subtotal_cents', v_subtotal,
+    'item_count', v_count,
+    'items', v_lines,
+    'superseded_sessions', to_jsonb(v_superseded)
+  );
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_expire_order(p_order_id uuid, p_session_id text)
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_status text;
+begin
+  update public.shop_orders
+     set status = 'expired', updated_at = now()
+   where id = p_order_id
+     and stripe_session_id = p_session_id
+     and status = 'pending'
+  returning status into v_status;
+  if v_status is null then
+    select status into v_status from public.shop_orders where id = p_order_id;
+  end if;
+  return v_status;
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_mark_order_paid(p_order_id uuid, p_session_id text, p_payment_intent text, p_amount_subtotal integer, p_amount_shipping integer, p_amount_tax integer, p_amount_total integer, p_email text, p_shipping_name text, p_shipping_address jsonb, p_shipping_method text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  o        public.shop_orders%rowtype;
+  v_short  boolean := false;
+  v_status text;
+  r        record;
+begin
+  select * into o from public.shop_orders where id = p_order_id for update;
+  if not found then
+    raise exception 'SHOP_ORDER_NOT_FOUND' using errcode = 'P0002';
+  end if;
+  if o.stripe_session_id is distinct from p_session_id then
+    raise exception 'SHOP_SESSION_MISMATCH' using errcode = 'P0001';
+  end if;
+
+  -- The webhook and the return page both call this; the second is a no-op.
+  if o.status in ('paid', 'fulfilled', 'needs_review') then
+    return jsonb_build_object('order_id', o.id, 'status', o.status, 'already', true);
+  end if;
+
+  -- Take the stock. While the reservation was live this cannot fall short; after it
+  -- lapsed (pending past expiry, cancelled, expired) it takes only what is there.
+  for r in
+    select oi.variant_id, sum(oi.quantity)::int as quantity
+      from public.shop_order_items oi
+     where oi.order_id = o.id and oi.variant_id is not null
+     group by oi.variant_id
+     order by oi.variant_id
+  loop
+    update public.shop_variants
+       set stock = stock - r.quantity
+     where id = r.variant_id
+       and stock >= r.quantity;
+    if not found then v_short := true; end if;
+  end loop;
+
+  v_status := case
+    when v_short then 'needs_review'
+    -- Stripe charged a different subtotal than we priced: a person should look.
+    when p_amount_subtotal is not null and p_amount_subtotal <> o.subtotal_cents then 'needs_review'
+    else 'paid'
+  end;
+
+  update public.shop_orders
+     set status                = v_status,
+         paid_at               = now(),
+         stripe_payment_intent = p_payment_intent,
+         shipping_cents        = greatest(0, coalesce(p_amount_shipping, 0)),
+         tax_cents             = greatest(0, coalesce(p_amount_tax, 0)),
+         total_cents           = greatest(0, coalesce(p_amount_total, o.subtotal_cents)),
+         email                 = coalesce(nullif(btrim(coalesce(p_email, '')), ''), o.email),
+         shipping_name         = nullif(btrim(coalesce(p_shipping_name, '')), ''),
+         shipping_address      = p_shipping_address,
+         shipping_method       = nullif(btrim(coalesce(p_shipping_method, '')), ''),
+         updated_at            = now()
+   where id = o.id;
+
+  -- Bought: those lines leave the member's cart on every device.
+  delete from public.shop_cart_items c
+   where c.user_id = o.user_id
+     and c.variant_id in (select oi.variant_id from public.shop_order_items oi where oi.order_id = o.id);
+
+  return jsonb_build_object('order_id', o.id, 'status', v_status, 'already', false);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_merge_cart(p_items jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := (select auth.uid());
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+  if jsonb_typeof(p_items) is distinct from 'array' then return; end if;
+
+  insert into public.shop_cart_items (user_id, variant_id, quantity, updated_at)
+  select v_uid, x.variant_id, x.quantity, now()
+    from (
+      select (e ->> 'variant_id')::uuid as variant_id,
+             least(10, max(greatest(1, (e ->> 'quantity')::int))) as quantity
+        from jsonb_array_elements(p_items) e
+       where jsonb_typeof(e) = 'object'
+         and (e ->> 'variant_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         and (e ->> 'quantity') ~ '^[0-9]{1,3}$'
+       group by 1
+       limit 30
+    ) x
+   where exists (select 1 from public.shop_variants v where v.id = x.variant_id)
+  on conflict (user_id, variant_id)
+  -- Never lower what the member already had on another device.
+  do update set quantity   = greatest(public.shop_cart_items.quantity, excluded.quantity),
+                updated_at = now();
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[])
+ RETURNS tsvector
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$
+  select setweight(to_tsvector('english'::regconfig, coalesce(p_name, '')), 'A')
+      || setweight(to_tsvector('english'::regconfig,
+           coalesce(p_subtitle, '') || ' ' || coalesce(array_to_string(p_sports, ' '), '')), 'B')
+      || setweight(to_tsvector('english'::regconfig, coalesce(p_description, '')), 'C');
+$function$;
+
+CREATE OR REPLACE FUNCTION public.shop_release_order(p_order_id uuid)
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  update public.shop_orders
+     set status = 'cancelled', updated_at = now()
+   where id = p_order_id
+     and status = 'pending'
+     and stripe_session_id is null;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.shop_search_products(p_q text DEFAULT NULL::text, p_category text DEFAULT NULL::text, p_sport text DEFAULT NULL::text, p_genders text[] DEFAULT NULL::text[], p_colors text[] DEFAULT NULL::text[], p_sizes text[] DEFAULT NULL::text[], p_price_min integer DEFAULT NULL::integer, p_price_max integer DEFAULT NULL::integer, p_on_sale boolean DEFAULT false, p_in_stock boolean DEFAULT false, p_sort text DEFAULT 'featured'::text, p_limit integer DEFAULT 24, p_offset integer DEFAULT 0)
+ RETURNS TABLE(id uuid, slug text, name text, subtitle text, brand_name text, category_id text, gender text, sports text[], price_cents integer, sale_price_cents integer, effective_min_cents integer, in_stock boolean, colorway_count integer, image_path text, image_alt text, swatches jsonb, is_featured boolean, created_at timestamp with time zone, total_count bigint)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with params as (
+    select
+      q.q,
+      case when q.q is null then null else websearch_to_tsquery('english', q.q) end as tsq
+    from (select nullif(btrim(coalesce(p_q, '')), '') as q) q
+  ),
+  matched as (
+    select
+      c.*,
+      case
+        when params.q is null then 0::real
+        else ts_rank(p.search, params.tsq) + similarity(p.name, params.q)
+      end as rank
+    from public.shop_product_cards c
+    join public.shop_products p on p.id = c.id
+    cross join params
+    where (p_category is null or c.category_id = p_category or c.category_parent_id = p_category)
+      and (p_sport is null or p_sport = any (c.sports))
+      -- Unisex belongs in both the men's and the women's results.
+      and (coalesce(cardinality(p_genders), 0) = 0
+           or c.gender = any (p_genders)
+           or (c.gender = 'unisex' and p_genders && array['men', 'women']))
+      and (params.q is null
+           or p.search @@ params.tsq
+           or p.name % params.q
+           or p.name ilike '%' || params.q || '%')
+      and (not coalesce(p_on_sale, false) or c.sale_price_cents is not null)
+      and exists (
+        select 1
+          from public.shop_variants v
+          join public.shop_colorways cw on cw.id = v.colorway_id
+          join public.shop_variant_availability a on a.variant_id = v.id
+         where v.product_id = c.id
+           and (coalesce(cardinality(p_colors), 0) = 0 or cw.color_family = any (p_colors))
+           and (coalesce(cardinality(p_sizes), 0) = 0 or v.size = any (p_sizes))
+           and (p_price_min is null or coalesce(v.sale_price_cents, v.price_cents) >= p_price_min)
+           and (p_price_max is null or coalesce(v.sale_price_cents, v.price_cents) <= p_price_max)
+           and (not coalesce(p_in_stock, false) or a.available > 0)
+      )
+  )
+  select
+    m.id, m.slug, m.name, m.subtitle, m.brand_name, m.category_id, m.gender, m.sports,
+    m.price_cents, m.sale_price_cents, m.effective_min_cents, m.in_stock, m.colorway_count,
+    m.image_path, m.image_alt, m.swatches, m.is_featured, m.created_at,
+    count(*) over () as total_count
+  from matched m
+  order by
+    case when p_sort = 'price_asc'  then m.effective_min_cents end asc  nulls last,
+    case when p_sort = 'price_desc' then m.effective_min_cents end desc nulls last,
+    case when p_sort = 'newest'     then m.created_at          end desc nulls last,
+    case when p_sort = 'relevance'  then m.rank                end desc nulls last,
+    m.in_stock desc,
+    m.is_featured desc,
+    m.created_at desc,
+    m.id
+  limit greatest(1, least(60, coalesce(p_limit, 24)))
+  offset greatest(0, coalesce(p_offset, 0));
+$function$;
+
+CREATE OR REPLACE FUNCTION public.shop_set_cart_item(p_variant_id uuid, p_quantity integer)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := (select auth.uid());
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+  if p_variant_id is null then raise exception 'missing_variant' using errcode = '22023'; end if;
+
+  if coalesce(p_quantity, 0) <= 0 then
+    delete from public.shop_cart_items where user_id = v_uid and variant_id = p_variant_id;
+    return;
+  end if;
+
+  -- RLS hides variants of unpublished products.
+  if not exists (select 1 from public.shop_variants v where v.id = p_variant_id) then
+    raise exception 'SHOP_VARIANT_NOT_FOUND' using errcode = 'P0002';
+  end if;
+
+  if not exists (select 1 from public.shop_cart_items c where c.user_id = v_uid and c.variant_id = p_variant_id)
+     and (select count(*) from public.shop_cart_items c where c.user_id = v_uid) >= 30 then
+    raise exception 'SHOP_CART_FULL' using errcode = 'P0001';
+  end if;
+
+  insert into public.shop_cart_items (user_id, variant_id, quantity, updated_at)
+  values (v_uid, p_variant_id, least(p_quantity, 10), now())
+  on conflict (user_id, variant_id)
+  do update set quantity = excluded.quantity, updated_at = now();
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.shop_toggle_wishlist(p_product_id uuid)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := (select auth.uid());
+  v_n   int;
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+  if p_product_id is null then raise exception 'missing_product' using errcode = '22023'; end if;
+
+  delete from public.shop_wishlist
+   where user_id = v_uid and product_id = p_product_id;
+  get diagnostics v_n = row_count;
+  if v_n > 0 then return false; end if;
+
+  -- RLS on shop_products already hides unpublished rows from the caller.
+  if not exists (select 1 from public.shop_products p where p.id = p_product_id) then
+    raise exception 'SHOP_PRODUCT_NOT_FOUND' using errcode = 'P0002';
+  end if;
+
+  insert into public.shop_wishlist (user_id, product_id)
+  values (v_uid, p_product_id)
+  on conflict do nothing;
+  return true;
+end $function$;
+
 CREATE OR REPLACE FUNCTION public.spatial_ref_sys_read_only()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -5220,6 +6256,26 @@ alter table public.push_notifications_sent enable row level security;
 
 alter table public.saved_venues enable row level security;
 
+alter table public.shop_brands enable row level security;
+
+alter table public.shop_cart_items enable row level security;
+
+alter table public.shop_categories enable row level security;
+
+alter table public.shop_colorways enable row level security;
+
+alter table public.shop_images enable row level security;
+
+alter table public.shop_order_items enable row level security;
+
+alter table public.shop_orders enable row level security;
+
+alter table public.shop_products enable row level security;
+
+alter table public.shop_variants enable row level security;
+
+alter table public.shop_wishlist enable row level security;
+
 alter table public.status_comments enable row level security;
 
 alter table public.status_likes enable row level security;
@@ -5466,6 +6522,38 @@ create policy "saved_venues: read own" on public.saved_venues as PERMISSIVE for 
 
 create policy "saved_venues: write own" on public.saved_venues as PERMISSIVE for ALL to authenticated using ((user_id = ( SELECT auth.uid() AS uid))) with check ((user_id = ( SELECT auth.uid() AS uid)));
 
+create policy "shop_brands: everyone reads" on public.shop_brands as PERMISSIVE for SELECT to anon, authenticated using (true);
+
+create policy "shop_cart_items: read own" on public.shop_cart_items as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "shop_cart_items: write own" on public.shop_cart_items as PERMISSIVE for ALL to authenticated using ((user_id = ( SELECT auth.uid() AS uid))) with check ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "shop_categories: everyone reads" on public.shop_categories as PERMISSIVE for SELECT to anon, authenticated using (true);
+
+create policy "shop_colorways: everyone reads published" on public.shop_colorways as PERMISSIVE for SELECT to anon, authenticated using ((EXISTS ( SELECT 1
+   FROM shop_products p
+  WHERE ((p.id = shop_colorways.product_id) AND p.is_published))));
+
+create policy "shop_images: everyone reads published" on public.shop_images as PERMISSIVE for SELECT to anon, authenticated using ((EXISTS ( SELECT 1
+   FROM shop_products p
+  WHERE ((p.id = shop_images.product_id) AND p.is_published))));
+
+create policy "shop_order_items: read own" on public.shop_order_items as PERMISSIVE for SELECT to authenticated using ((EXISTS ( SELECT 1
+   FROM shop_orders o
+  WHERE ((o.id = shop_order_items.order_id) AND (o.user_id = ( SELECT auth.uid() AS uid))))));
+
+create policy "shop_orders: read own" on public.shop_orders as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "shop_products: everyone reads published" on public.shop_products as PERMISSIVE for SELECT to anon, authenticated using (is_published);
+
+create policy "shop_variants: everyone reads published" on public.shop_variants as PERMISSIVE for SELECT to anon, authenticated using ((EXISTS ( SELECT 1
+   FROM shop_products p
+  WHERE ((p.id = shop_variants.product_id) AND p.is_published))));
+
+create policy "shop_wishlist: read own" on public.shop_wishlist as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "shop_wishlist: write own" on public.shop_wishlist as PERMISSIVE for ALL to authenticated using ((user_id = ( SELECT auth.uid() AS uid))) with check ((user_id = ( SELECT auth.uid() AS uid)));
+
 create policy "status_comments: delete own" on public.status_comments as PERMISSIVE for DELETE to authenticated using ((( SELECT auth.uid() AS uid) = user_id));
 
 create policy "status_comments: insert own" on public.status_comments as PERMISSIVE for INSERT to authenticated with check ((( SELECT auth.uid() AS uid) = user_id));
@@ -5553,6 +6641,12 @@ comment on table public.game_comments is 'Public conversation on a game, for peo
 comment on table public.game_outcome_reports is 'One answer per participant to "did it happen?", asked in the game chat once the game is over. The honest denominator for games-played over games-created.';
 
 comment on table public.saved_venues is 'Venues a member bookmarked. venue_id is an OSM id (text) with no FK — the OSM importer replaces rows and a cascade would erase saves.';
+
+comment on table public.shop_orders is 'Orders. Written only by service_role via the /api checkout routes; members read their own.';
+
+comment on table public.shop_products is 'Shop catalog. Prices live on shop_variants (integer cents); sports holds SportDef ids.';
+
+comment on table public.shop_variants is 'One sellable unit (colorway x size). stock is on-hand units; see shop_variant_availability for what can be sold.';
 
 comment on table public.venue_coverage is 'Which 0.1-degree tiles of osm_sports_venues have been imported. Distinguishes "never fetched" from "fetched, genuinely empty" so the client knows whether to trigger a warm.';
 
@@ -5844,6 +6938,78 @@ grant delete, insert, maintain, references, select, trigger, truncate, update on
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.saved_venues to service_role;
 
+revoke all on table public.shop_brands from public, anon, authenticated, service_role;
+
+grant select on table public.shop_brands to anon;
+
+grant select on table public.shop_brands to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_brands to service_role;
+
+revoke all on table public.shop_cart_items from public, anon, authenticated, service_role;
+
+grant delete, insert, select, update on table public.shop_cart_items to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_cart_items to service_role;
+
+revoke all on table public.shop_categories from public, anon, authenticated, service_role;
+
+grant select on table public.shop_categories to anon;
+
+grant select on table public.shop_categories to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_categories to service_role;
+
+revoke all on table public.shop_colorways from public, anon, authenticated, service_role;
+
+grant select on table public.shop_colorways to anon;
+
+grant select on table public.shop_colorways to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_colorways to service_role;
+
+revoke all on table public.shop_images from public, anon, authenticated, service_role;
+
+grant select on table public.shop_images to anon;
+
+grant select on table public.shop_images to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_images to service_role;
+
+revoke all on table public.shop_order_items from public, anon, authenticated, service_role;
+
+grant select on table public.shop_order_items to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_order_items to service_role;
+
+revoke all on table public.shop_orders from public, anon, authenticated, service_role;
+
+grant select on table public.shop_orders to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_orders to service_role;
+
+revoke all on table public.shop_products from public, anon, authenticated, service_role;
+
+grant select on table public.shop_products to anon;
+
+grant select on table public.shop_products to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_products to service_role;
+
+revoke all on table public.shop_variants from public, anon, authenticated, service_role;
+
+grant select on table public.shop_variants to anon;
+
+grant select on table public.shop_variants to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_variants to service_role;
+
+revoke all on table public.shop_wishlist from public, anon, authenticated, service_role;
+
+grant delete, insert, select on table public.shop_wishlist to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_wishlist to service_role;
+
 revoke all on table public.status_comments from public, anon, authenticated, service_role;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.status_comments to anon;
@@ -5975,6 +7141,10 @@ grant execute on function public._athlete_sports_array(profile_json jsonb) to se
 revoke all on function public._fun_apply_account_setup(p_uid uuid, p_birthdate date, p_gender text, p_country text, p_accepted jsonb) from public, anon, authenticated, service_role;
 
 grant execute on function public._fun_apply_account_setup(p_uid uuid, p_birthdate date, p_gender text, p_country text, p_accepted jsonb) to service_role;
+
+revoke all on function public._shop_variant_lines(p_variant_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public._shop_variant_lines(p_variant_ids uuid[]) to service_role;
 
 revoke all on function public.add_game_comment(p_game_id uuid, p_body text) from public, anon, authenticated, service_role;
 
@@ -6332,6 +7502,12 @@ grant execute on function public.get_my_account_status() to authenticated;
 
 grant execute on function public.get_my_account_status() to service_role;
 
+revoke all on function public.get_my_cart() from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_cart() to authenticated;
+
+grant execute on function public.get_my_cart() to service_role;
+
 revoke all on function public.get_my_dm_inbox() from public, anon, authenticated, service_role;
 
 grant execute on function public.get_my_dm_inbox() to authenticated;
@@ -6350,6 +7526,18 @@ grant execute on function public.get_my_note_inbox() to authenticated;
 
 grant execute on function public.get_my_note_inbox() to service_role;
 
+revoke all on function public.get_my_order(p_order_id uuid) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_order(p_order_id uuid) to authenticated;
+
+grant execute on function public.get_my_order(p_order_id uuid) to service_role;
+
+revoke all on function public.get_my_orders(p_limit integer, p_offset integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_orders(p_limit integer, p_offset integer) to authenticated;
+
+grant execute on function public.get_my_orders(p_limit integer, p_offset integer) to service_role;
+
 revoke all on function public.get_my_pending_invites() from public, anon, authenticated, service_role;
 
 grant execute on function public.get_my_pending_invites() to authenticated;
@@ -6367,6 +7555,18 @@ revoke all on function public.get_my_unread_counts() from public, anon, authenti
 grant execute on function public.get_my_unread_counts() to authenticated;
 
 grant execute on function public.get_my_unread_counts() to service_role;
+
+revoke all on function public.get_my_wishlist() from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_wishlist() to authenticated;
+
+grant execute on function public.get_my_wishlist() to service_role;
+
+revoke all on function public.get_my_wishlist_ids() from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_wishlist_ids() to authenticated;
+
+grant execute on function public.get_my_wishlist_ids() to service_role;
 
 revoke all on function public.get_note_by_id(p_note_id uuid, p_lat double precision, p_lng double precision) from public, anon, authenticated, service_role;
 
@@ -6443,6 +7643,38 @@ revoke all on function public.get_shared_completed_games(p_other uuid) from publ
 grant execute on function public.get_shared_completed_games(p_other uuid) to authenticated;
 
 grant execute on function public.get_shared_completed_games(p_other uuid) to service_role;
+
+revoke all on function public.get_shop_facets(p_category text) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_facets(p_category text) to anon;
+
+grant execute on function public.get_shop_facets(p_category text) to authenticated;
+
+grant execute on function public.get_shop_facets(p_category text) to service_role;
+
+revoke all on function public.get_shop_home(p_sports text[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_home(p_sports text[]) to anon;
+
+grant execute on function public.get_shop_home(p_sports text[]) to authenticated;
+
+grant execute on function public.get_shop_home(p_sports text[]) to service_role;
+
+revoke all on function public.get_shop_product(p_slug text) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_product(p_slug text) to anon;
+
+grant execute on function public.get_shop_product(p_slug text) to authenticated;
+
+grant execute on function public.get_shop_product(p_slug text) to service_role;
+
+revoke all on function public.get_shop_variants(p_variant_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_variants(p_variant_ids uuid[]) to anon;
+
+grant execute on function public.get_shop_variants(p_variant_ids uuid[]) to authenticated;
+
+grant execute on function public.get_shop_variants(p_variant_ids uuid[]) to service_role;
 
 revoke all on function public.get_similar_athletes(lat double precision, lng double precision, radius_km double precision, limit_count integer) from public, anon, authenticated, service_role;
 
@@ -6647,6 +7879,56 @@ revoke all on function public.search_profiles(q text, p_lat double precision, p_
 grant execute on function public.search_profiles(q text, p_lat double precision, p_lng double precision, radius_km double precision, limit_n integer, p_exclude uuid) to authenticated;
 
 grant execute on function public.search_profiles(q text, p_lat double precision, p_lng double precision, radius_km double precision, limit_n integer, p_exclude uuid) to service_role;
+
+revoke all on function public.shop_attach_checkout_session(p_order_id uuid, p_session_id text, p_session_expires_at timestamp with time zone) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_attach_checkout_session(p_order_id uuid, p_session_id text, p_session_expires_at timestamp with time zone) to service_role;
+
+revoke all on function public.shop_create_pending_order(p_user_id uuid, p_items jsonb, p_email text) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_create_pending_order(p_user_id uuid, p_items jsonb, p_email text) to service_role;
+
+revoke all on function public.shop_expire_order(p_order_id uuid, p_session_id text) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_expire_order(p_order_id uuid, p_session_id text) to service_role;
+
+revoke all on function public.shop_mark_order_paid(p_order_id uuid, p_session_id text, p_payment_intent text, p_amount_subtotal integer, p_amount_shipping integer, p_amount_tax integer, p_amount_total integer, p_email text, p_shipping_name text, p_shipping_address jsonb, p_shipping_method text) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_mark_order_paid(p_order_id uuid, p_session_id text, p_payment_intent text, p_amount_subtotal integer, p_amount_shipping integer, p_amount_tax integer, p_amount_total integer, p_email text, p_shipping_name text, p_shipping_address jsonb, p_shipping_method text) to service_role;
+
+revoke all on function public.shop_merge_cart(p_items jsonb) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_merge_cart(p_items jsonb) to authenticated;
+
+grant execute on function public.shop_merge_cart(p_items jsonb) to service_role;
+
+revoke all on function public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[]) to service_role;
+
+revoke all on function public.shop_release_order(p_order_id uuid) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_release_order(p_order_id uuid) to service_role;
+
+revoke all on function public.shop_search_products(p_q text, p_category text, p_sport text, p_genders text[], p_colors text[], p_sizes text[], p_price_min integer, p_price_max integer, p_on_sale boolean, p_in_stock boolean, p_sort text, p_limit integer, p_offset integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_search_products(p_q text, p_category text, p_sport text, p_genders text[], p_colors text[], p_sizes text[], p_price_min integer, p_price_max integer, p_on_sale boolean, p_in_stock boolean, p_sort text, p_limit integer, p_offset integer) to anon;
+
+grant execute on function public.shop_search_products(p_q text, p_category text, p_sport text, p_genders text[], p_colors text[], p_sizes text[], p_price_min integer, p_price_max integer, p_on_sale boolean, p_in_stock boolean, p_sort text, p_limit integer, p_offset integer) to authenticated;
+
+grant execute on function public.shop_search_products(p_q text, p_category text, p_sport text, p_genders text[], p_colors text[], p_sizes text[], p_price_min integer, p_price_max integer, p_on_sale boolean, p_in_stock boolean, p_sort text, p_limit integer, p_offset integer) to service_role;
+
+revoke all on function public.shop_set_cart_item(p_variant_id uuid, p_quantity integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_set_cart_item(p_variant_id uuid, p_quantity integer) to authenticated;
+
+grant execute on function public.shop_set_cart_item(p_variant_id uuid, p_quantity integer) to service_role;
+
+revoke all on function public.shop_toggle_wishlist(p_product_id uuid) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_toggle_wishlist(p_product_id uuid) to authenticated;
+
+grant execute on function public.shop_toggle_wishlist(p_product_id uuid) to service_role;
 
 revoke all on function public.spatial_ref_sys_read_only() from public, anon, authenticated, service_role;
 

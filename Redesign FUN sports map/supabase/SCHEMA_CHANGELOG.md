@@ -1,5 +1,25 @@
 # Schema changelog
 
+## 2026-12-09 — The shop: a catalog anyone can browse, orders only the server writes
+
+`20261209120000_shop_schema.sql`, `20261209130000_shop_catalog_reads.sql`,
+`20261209140000_shop_member_lists.sql`, `20261209150000_shop_checkout.sql`.
+
+FUN gets a second pillar beside the map: a store for sports equipment and clothing,
+in the same app and account. The catalog is products → colorways → variants
+(colorway × size, each with a price in cents and units on hand) with images per
+colorway, tagged with the same sport ids games use, so "gear for this game" and
+"games for this gear" are one `= any(sports)` away.
+
+Guests browse everything and keep a cart in the browser; wishlist, a synced cart and
+orders are members-only. The order rules live in the database, not the client: a
+checkout reserves stock (stock minus every other live reservation, under row locks),
+prices each line from `shop_variants`, and only adults — by `fun_age_tier`, the same
+line sign-up uses — can place one. Reservations lapse on their own at `expires_at`,
+so an abandoned checkout never strands stock. Payment is confirmed by the server
+(`shop_mark_order_paid`, idempotent, service_role only), which takes the stock and
+clears those lines from the member's cart.
+
 ## 2026-10-01 — The ledger matches the folder; `schema.sql` keeps what was revoked
 
 No new migration, and no migration SQL ran. Three records were wrong about production.
