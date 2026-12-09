@@ -635,6 +635,15 @@ is done.
   10 tables, 2 views, 20 functions, 12 policies live; over `/rest/v1` a guest gets the
   storefront and `42501` on `shop_orders` and `shop_create_pending_order`.
 
+- **`20261209160000_shop_search_typos.sql` — ✅ APPLIED 2026-12-09.**
+  `shop_search_products` again, same signature (grants kept). Found by querying the
+  seeded catalog as a guest: "basketbal" returned only the ball, because the typo
+  stems to `'basketb'` while the word stems to `'basketbal'`, and the trigram fallback
+  only read the name. The fallback is now `word_similarity` over name + subtitle +
+  sports at 0.6, and relevance weighs name/subtitle above the sport tag. Checked after:
+  "basketbal" → ball, shoe, then the rest of the basketball gear; "runing shoe" → both
+  running shoes; "hat" → nothing.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

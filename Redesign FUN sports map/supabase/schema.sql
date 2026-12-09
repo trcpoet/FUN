@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-09T23:36:45.900Z
+-- Generated: 2026-12-09T23:43:46.822Z
 
 set search_path = public;
 
@@ -5488,7 +5488,11 @@ AS $function$
       c.*,
       case
         when params.q is null then 0::real
-        else ts_rank(p.search, params.tsq) + similarity(p.name, params.q)
+        -- What the product IS outranks what sport it is tagged with: for "basketbal"
+        -- the ball and the shoe come before the hoodie that is also worn to games.
+        else ts_rank(p.search, params.tsq)
+           + word_similarity(params.q, p.name || ' ' || coalesce(p.subtitle, ''))
+           + 0.5 * word_similarity(params.q, array_to_string(p.sports, ' '))
       end as rank
     from public.shop_product_cards c
     join public.shop_products p on p.id = c.id
@@ -5501,7 +5505,11 @@ AS $function$
            or (c.gender = 'unisex' and p_genders && array['men', 'women']))
       and (params.q is null
            or p.search @@ params.tsq
-           or p.name % params.q
+           -- A typo stems differently ("basketbal" → 'basketb', the word → 'basketbal'),
+           -- so full-text alone misses it. Trigram word similarity over the words a
+           -- shopper types — name, kind, sport — catches it; 0.6 keeps "hat" from
+           -- matching everything.
+           or word_similarity(params.q, p.name || ' ' || coalesce(p.subtitle, '') || ' ' || array_to_string(p.sports, ' ')) >= 0.6
            or p.name ilike '%' || params.q || '%')
       and (not coalesce(p_on_sale, false) or c.sale_price_cents is not null)
       and exists (

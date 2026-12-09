@@ -1,2 +1,5 @@
 .vercel
 .env*
+
+# Shop product photos: generated locally, uploaded to the `shop` bucket by scripts/seed-shop.mts
+scripts/shop-images/

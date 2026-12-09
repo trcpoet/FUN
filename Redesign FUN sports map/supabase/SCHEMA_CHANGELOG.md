@@ -3,7 +3,8 @@
 ## 2026-12-09 — The shop: a catalog anyone can browse, orders only the server writes
 
 `20261209120000_shop_schema.sql`, `20261209130000_shop_catalog_reads.sql`,
-`20261209140000_shop_member_lists.sql`, `20261209150000_shop_checkout.sql`.
+`20261209140000_shop_member_lists.sql`, `20261209150000_shop_checkout.sql`,
+`20261209160000_shop_search_typos.sql`.
 
 FUN gets a second pillar beside the map: a store for sports equipment and clothing,
 in the same app and account. The catalog is products → colorways → variants
@@ -19,6 +20,9 @@ line sign-up uses — can place one. Reservations lapse on their own at `expires
 so an abandoned checkout never strands stock. Payment is confirmed by the server
 (`shop_mark_order_paid`, idempotent, service_role only), which takes the stock and
 clears those lines from the member's cart.
+
+Search forgives typos across a product's name, kind and sport ("basketbal", "runing
+shoe"), ranking what a product is above what sport it is tagged with.
 
 ## 2026-10-01 — The ledger matches the folder; `schema.sql` keeps what was revoked
 
