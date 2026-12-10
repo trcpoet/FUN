@@ -713,8 +713,7 @@ is done.
   `venue_overrides` (empty) and the map, and gets `42501` on `venue_edit_suggestions`,
   `suggest_venue_edit` and `get_venue_suggestions`.
 
-- **`20261210140000_map_notes_expire_after_72h.sql` — ⏳ PENDING: apply before merging
-  `feat/note-expiry`.**
+- **`20261210140000_map_notes_expire_after_72h.sql` — ✅ APPLIED 2026-12-10.**
   Map notes disappear 72 hours after they are posted (posts, comments and reviews still
   last). The window is one function, `map_note_lifetime()` (`interval '72 hours'`, granted
   to anon/authenticated/service_role), mirrored by `NOTE_LIFETIME_HOURS` in
@@ -732,7 +731,9 @@ is done.
   the feed and live lists; the author's table read, inbox and unread badges drop the old
   one; its comments are hidden, a reply is refused (`note_not_found`) and a like is refused
   by RLS, while both work on the fresh note; the rows are still in the table. Production
-  then held 1 note, older than 72 hours — it disappears when this is applied.
+  then held 1 note, older than 72 hours. After applying: every object and grant checked,
+  the ledger records it, that note is hidden (1 total, 0 live), and over `/rest/v1` a guest
+  still gets 200 from `get_guest_notes_nearby` and 42501 from `get_notes_nearby`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
