@@ -127,6 +127,9 @@ export function VenueFactGrid({ venue, google, websiteHref = null }: Props) {
   const access = formatAccess(venue.access);
   const closed = google?.businessStatus && google.businessStatus !== "OPERATIONAL";
   const tagsToShow = [...counts, ...amenities];
+  /** "Hours · community fix" when members agreed on the value shown. */
+  const fixed = (field: "surface" | "lit" | "opening_hours" | "website") =>
+    venue.community?.[field] ? " · community fix" : "";
 
   return (
     <div className="space-y-6">
@@ -142,9 +145,9 @@ export function VenueFactGrid({ venue, google, websiteHref = null }: Props) {
           <DetailRow
             icon={Clock}
             label={
-              typeof google?.openNow === "boolean"
+              (typeof google?.openNow === "boolean"
                 ? `Hours · ${google.openNow ? "open now" : "closed now"}`
-                : "Hours"
+                : "Hours") + fixed("opening_hours")
             }
           >
             {hours.length > 0 ? (
@@ -175,12 +178,12 @@ export function VenueFactGrid({ venue, google, websiteHref = null }: Props) {
           </DetailRow>
 
           {surface ? (
-            <DetailRow icon={Layers} label="Surface">
+            <DetailRow icon={Layers} label={`Surface${fixed("surface")}`}>
               {surface}
             </DetailRow>
           ) : null}
           {lit ? (
-            <DetailRow icon={Sun} label="Lights">
+            <DetailRow icon={Sun} label={`Lights${fixed("lit")}`}>
               {lit}
             </DetailRow>
           ) : null}
@@ -209,7 +212,7 @@ export function VenueFactGrid({ venue, google, websiteHref = null }: Props) {
             </DetailRow>
           ) : null}
           {websiteHref ? (
-            <DetailRow icon={Globe} label="Website">
+            <DetailRow icon={Globe} label={`Website${fixed("website")}`}>
               <a
                 href={websiteHref}
                 target="_blank"

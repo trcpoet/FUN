@@ -1,5 +1,15 @@
 # Schema changelog
 
+## 2026-12-10 — Players suggest venue fixes (pending)
+
+`20261210110000_venue_edit_suggestions.sql` — not applied yet.
+
+A venue's facts come from OpenStreetMap, and the only way to fix a wrong name or missing
+hours was to edit OSM. Members can now suggest a value for six fields; once two different
+members agree, `venue_overrides` holds it and `get_venues_in_bbox` / the venue panel show it
+instead of OSM's (which stays one join away). Two new tables, five functions, and
+`get_venues_in_bbox` replaced with the same signature. See `MIGRATION_ORDER.md`.
+
 ## 2026-10-01 — The ledger matches the folder; `schema.sql` keeps what was revoked
 
 No new migration, and no migration SQL ran. Three records were wrong about production.

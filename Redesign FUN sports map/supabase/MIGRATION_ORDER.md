@@ -577,6 +577,28 @@ is done.
   Still `to authenticated` only — verified in production that `anon` gets
   `401 permission denied for function search_profiles`.
 
+- **`20261210110000_venue_edit_suggestions.sql` — ⏳ PENDING. Apply before merging the
+  "players suggest venue fixes" PR**, then record it with
+  `migration repair --status applied 20261210110000`.
+  Members suggest a venue's name, sports, surface, lights, hours or website; a value shows
+  once two different members agree (most supporters wins, newest breaks a tie, a withdrawal
+  below two removes it). Adds `venue_edit_suggestions` (identity-bearing: RLS, members read
+  only their own rows, writes only through the functions), `venue_overrides` (the agreed
+  value per field, no user ids, readable by guests, kept by a trigger),
+  `normalize_venue_edit_value`, `suggest_venue_edit` (30 a day per member),
+  `withdraw_venue_edit` and `get_venue_suggestions` (counts and `mine`, never who) — all
+  `authenticated`/`service_role` only. `get_venues_in_bbox` is replaced in place (same
+  signature, same nine columns, same filters/order/cap) so `name` and `sport` prefer an
+  agreed value; the override join runs after the distance sort and the cap. `access` is not
+  editable and the bbox filter still reads OSM's, so suggestions cannot hide a venue.
+  OSM imports never write the new tables.
+
+  Tested on a local Postgres 18: one suggestion stays pending; two agreeing members change
+  the map read; spellings normalise so agreement counts; bad values are refused; a
+  withdrawal restores the OSM value; ties go to the newest; a private venue cannot be
+  surfaced; the 31st suggestion in a day is refused; members cannot write either table or
+  see others' rows; `anon` reads only `venue_overrides` and the map.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports
