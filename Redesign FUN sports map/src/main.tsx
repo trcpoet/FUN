@@ -17,6 +17,7 @@ import { SpeedInsights } from "@vercel/speed-insights/react";
 import { reportError, startErrorReporting } from "./lib/errorReporting";
 import { isChunkLoadError, recoverFromStaleChunk } from "./lib/staleChunk";
 import { pruneStoredCache } from "./lib/requestCache";
+import { useBindShopCart } from "./hooks/useShopCart";
 
 const sentryDsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
 if (sentryDsn) void startErrorReporting(sentryDsn);
@@ -38,9 +39,26 @@ const PopularVenues = lazy(() => import("./app/pages/PopularVenues.tsx"));
 const RedeemInvite = lazy(() => import("./app/pages/RedeemInvite.tsx"));
 const AccountSetup = lazy(() => import("./app/pages/AccountSetup.tsx"));
 const LegalPage = lazy(() => import("./app/pages/LegalPage.tsx"));
+const ShopHome = lazy(() => import("./app/pages/shop/ShopHome.tsx"));
+const ShopBrowse = lazy(() => import("./app/pages/shop/ShopBrowse.tsx"));
+const ShopProduct = lazy(() => import("./app/pages/shop/ShopProduct.tsx"));
+const ShopCart = lazy(() => import("./app/pages/shop/ShopCart.tsx"));
+const ShopSaved = lazy(() => import("./app/pages/shop/ShopSaved.tsx"));
+const ShopOrders = lazy(() => import("./app/pages/shop/ShopOrders.tsx"));
+const ShopOrder = lazy(() => import("./app/pages/shop/ShopOrder.tsx"));
 
 function RouteFallback() {
   return <FunOrbitLoader />;
+}
+
+/**
+ * Keeps the shop bag pointed at whoever is signed in, wherever they sign in: a
+ * guest's bag is folded into their account the moment the session appears.
+ */
+function ShopCartBinder() {
+  const { user, loading } = useAuth();
+  useBindShopCart(user?.id ?? null, loading);
+  return null;
 }
 
 /**
@@ -175,6 +193,7 @@ root.render(
     <UnreadProvider>
     <BrowserRouter>
       <ScrollManager />
+      <ShopCartBinder />
       <RouteErrorBoundary>
         <Suspense fallback={<RouteFallback />}>
           <AccountSetupGate>
@@ -252,6 +271,39 @@ root.render(
               }
             />
             <Route path="/g/:token" element={<RedeemInvite />} />
+            {/* The shop: guests browse and fill a bag; saved items and orders are for members. */}
+            <Route path="/shop" element={<ShopHome />} />
+            <Route path="/shop/browse" element={<ShopBrowse />} />
+            <Route path="/shop/p/:slug" element={<ShopProduct />} />
+            <Route path="/shop/cart" element={<ShopCart />} />
+            <Route
+              path="/shop/saved"
+              element={
+                <RequireMember
+                  title="Saved gear is for players"
+                  body="Save anything in the shop and it follows you to every device you sign in on. The shop stays open to everyone."
+                >
+                  <ShopSaved />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="/shop/orders"
+              element={
+                <RequireMember title="Orders live in your account" body="Sign in to see what you've ordered and where it is.">
+                  <ShopOrders />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="/shop/orders/:orderId"
+              element={
+                <RequireMember title="Orders live in your account" body="Sign in to see this order.">
+                  <ShopOrder />
+                </RequireMember>
+              }
+            />
+            <Route path="/terms-of-sale" element={<LegalPage slug="terms-of-sale" />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </AccountSetupGate>

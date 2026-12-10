@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Search, Filter, Navigation, MapPinned, X, MessageCircle, Rss, EyeOff, Shield, Globe, Bell, UserRound, Satellite } from 'lucide-react';
+import { Search, Filter, Navigation, MapPinned, X, MessageCircle, Rss, EyeOff, Shield, Globe, Bell, UserRound, Satellite, ShoppingBag } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useIsMobile } from './ui/use-mobile';
 import { Link, useNavigate } from "react-router";
@@ -17,6 +17,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useNavLoading } from "../../hooks/useNavLoading";
 import { toast } from "sonner";
 import { prefetchChunk } from "../../lib/staleChunk";
+import { useShopCartCount } from "../../hooks/useShopCart";
 
 /** Glass morphism for map toolbar round controls (search, filter). */
 /** Keyboard focus ring shared by the glass map buttons (invisible on hover/click). */
@@ -118,6 +119,8 @@ export type TopNavigationProps = {
   onProfilePrefetch?: () => void;
   /** Same for the feed; awaited so the button can show the wait when there is one. */
   onFeedPrefetch?: () => Promise<unknown>;
+  /** Same for the shop (chunk + storefront data), on intent only — most visitors never open it. */
+  onShopPrefetch?: () => Promise<unknown>;
   /** Awaited account-screen prefetch, for the same reason. */
   onAccountPrefetch?: () => Promise<unknown>;
   /**
@@ -207,6 +210,7 @@ export const TopNavigation = (props: TopNavigationProps) => {
     onGuestGate,
     onProfilePrefetch,
     onFeedPrefetch,
+    onShopPrefetch,
     onAccountPrefetch,
   } = props;
   const [searchExpanded, setSearchExpanded] = useState(false);
@@ -224,6 +228,7 @@ export const TopNavigation = (props: TopNavigationProps) => {
   /** Press → (chunk still loading?) → busy on the control itself → navigate. */
   const nav = useNavLoading();
   const reduceMotion = useReducedMotion();
+  const bagCount = useShopCartCount();
 
   // Shrink search when clicking outside (e.g. on the map)
   useEffect(() => {
@@ -691,6 +696,30 @@ export const TopNavigation = (props: TopNavigationProps) => {
                   </button>
                 </div>
               ) : null}
+              {/* The shop is open to guests: the catalog names no one, and a bag needs no account. */}
+              <div className="flex flex-col items-center gap-0.5">
+                <button
+                  type="button"
+                  onPointerEnter={() => {
+                    if (onShopPrefetch) prefetchChunk(onShopPrefetch);
+                  }}
+                  onClick={() => void nav.start("shop", onShopPrefetch, () => navigate("/shop"))}
+                  aria-busy={nav.pending === "shop"}
+                  className={cn("relative transition-transform active:scale-95", MAP_GLASS_ICON_BTN_SM_SKY)}
+                  aria-label={bagCount > 0 ? `Shop, ${bagCount} in your bag` : "Shop"}
+                  title="Shop"
+                >
+                  <ShoppingBag className="w-5 h-5" aria-hidden />
+                  {bagCount > 0 && (
+                    <span
+                      aria-hidden
+                      className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-[10px] font-bold text-primary-foreground flex items-center justify-center border-2 border-background shadow-sm"
+                    >
+                      {bagCount > 9 ? "9+" : bagCount}
+                    </span>
+                  )}
+                </button>
+              </div>
               {venueSportIntentReady && onVenueSportIntentChange ? (
                 <div className="flex flex-col items-center gap-0.5">
                   <VenueSportMenu

@@ -9,6 +9,7 @@ import {
   Calendar,
   Settings,
   Clock,
+  ShoppingBag,
 } from "lucide-react";
 import { format } from "date-fns";
 import { cn } from "./ui/utils";
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { id: "activity", label: "Activity", Icon: Activity, active: false },
   { id: "events", label: "Events", Icon: Calendar, active: false },
   { id: "social", label: "Social", Icon: Users, active: false },
+  { id: "shop", label: "Shop", Icon: ShoppingBag, active: false },
   { id: "settings", label: "Settings", Icon: Settings, active: false },
 ];
 
@@ -114,6 +116,10 @@ export const BottomCarousel = ({
     }
     if (id === "settings") {
       navigate("/profile?settings=1");
+      return;
+    }
+    if (id === "shop") {
+      navigate("/shop");
       return;
     }
   };
@@ -292,7 +298,7 @@ export const BottomCarousel = ({
               <MapPin className="w-6 h-6 drop-shadow-[0_0_6px_rgba(16,185,129,0.6)]" />
             </motion.button>
 
-            {/* Four items: hidden until center is pressed; wrapper handles position so motion doesn't override translate */}
+            {/* Satellite items: hidden until center is pressed; wrapper handles position so motion doesn't override translate */}
             <div
               className="pointer-events-none absolute inset-0"
               role="menu"
@@ -301,9 +307,11 @@ export const BottomCarousel = ({
             >
             <AnimatePresence>
               {radialMenuOpen &&
-                NAV_ITEMS.filter((i) => i.id !== "map").map(({ id, label, Icon }, i) => {
-                  const angle = (i / 4) * 360 - 90;
-                  const r = 44;
+                NAV_ITEMS.filter((i) => i.id !== "map").map(({ id, label, Icon }, i, satellites) => {
+                  // Even spacing for however many items there are; five 44px buttons need
+                  // a wider ring than four to keep a gap between touch targets.
+                  const angle = (i / satellites.length) * 360 - 90;
+                  const r = satellites.length > 4 ? 54 : 44;
                   const x = Math.cos((angle * Math.PI) / 180) * r;
                   const y = Math.sin((angle * Math.PI) / 180) * r;
                   return (
