@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import type { GameRow } from "../../lib/supabase";
 import { cn } from "./ui/utils";
 import { format } from "date-fns";
-import { ArrowLeft, Clock, Info, Navigation, Share2, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock, Info, Navigation, Share2, ShoppingBag, X } from "lucide-react";
 import { sportEmojiFor } from "../../lib/sportDisplay";
 import { glassMessengerPanel } from "../styles/glass";
 import { useRouteDirections } from "../../hooks/useRouteDirections";
@@ -20,6 +20,8 @@ import { SpotsBar } from "./game/SpotsBar";
 import { gameViewerRole } from "../lib/gameViewerRole";
 import { GAME_POPUP_ANCHOR_TRANSFORM } from "../map/mapConfig";
 import { useSharedNow } from "../../hooks/useSharedNow";
+import { getSportDef } from "../../lib/sportsCatalog";
+import { shopBrowsePath } from "../../lib/shop/filters";
 
 const SPORT_GRADIENT: Record<string, string> = {
   soccer:     'from-emerald-600 to-green-800',
@@ -349,6 +351,21 @@ export function GameEventPopup({
               onDeleted={onClose}
               onStarted={() => setOptimisticLive(true)}
             />
+
+            {/* Play → Shop: the gear for this game's sport. Popular sports only — those
+                are the ones the shop stocks, so the link never opens an empty shelf. */}
+            {game.sport && getSportDef(game.sport)?.popular ? (
+              <Link
+                to={shopBrowsePath({ sport: getSportDef(game.sport)!.id })}
+                className="flex min-h-11 items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 text-xs text-slate-300 transition-colors hover:border-primary/40 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShoppingBag className="size-4 text-primary" aria-hidden />
+                  Gear for {getSportDef(game.sport)!.id.toLowerCase()}
+                </span>
+                <ChevronRight className="size-4" aria-hidden />
+              </Link>
+            ) : null}
           </motion.div>
         )}
       </AnimatePresence>

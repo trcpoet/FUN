@@ -25,6 +25,8 @@ import { toast } from "sonner";
 import { FiltersModal, type FiltersState, DEFAULT_FILTERS } from "./components/FiltersModal";
 import { useGeolocation, getLastKnownCoords } from "../hooks/useGeolocation";
 import { prefetchFeed as prefetchFeedData } from "../lib/feedQueries";
+import { prefetchShop } from "../lib/shop/shopQueries";
+import { getSportDef } from "../lib/sportsCatalog";
 import { prefetchChunk } from "../lib/staleChunk";
 import { useNearbyMapQueries } from "../hooks/useNearbyMapQueries";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
@@ -539,6 +541,27 @@ export default function App() {
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
   }, [mapNotes, location.pathname, location.search, navigate, refetchNotes]);
 
+  // Deep link from a shop product ("Find a basketball game near you") → the map focused
+  // on that sport, exactly as if it had been picked in the map search. Unknown ids are
+  // dropped: the parameter comes from a URL anyone can edit.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const raw = params.get("sport");
+    if (raw == null) return;
+    params.delete("sport");
+    const def = getSportDef(raw);
+    if (def) {
+      setSportFocus({ sport: def.id });
+      setSearchQuery("");
+      setMapSearchLocation(null);
+      setMapSearchLocationName(null);
+    }
+    navigate(
+      { pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" },
+      { replace: true },
+    );
+  }, [location.search, location.pathname, navigate]);
+
   // Deep link from Feed Hot Picks → map venue focus (centers + opens the venue popup).
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -690,6 +713,13 @@ export default function App() {
     if (currentUserId) prefetchFeedData(currentUserId, getLastKnownCoords());
     return import("./pages/Feed");
   }, [currentUserId]);
+  // Intent only (hover / press), never on idle: most map visitors never open the shop.
+  // Keyed on the member's sports so it warms exactly the storefront ShopHome will read.
+  const shopSports = currentUserId ? (athleteProfile.primarySports ?? []) : [];
+  const prefetchShopScreen = useCallback(() => {
+    prefetchShop(shopSports);
+    return import("./pages/shop/ShopHome");
+  }, [shopSports]);
   // Again when the first fix lands: it is persisted as the last known position, so
   // the feed will query from there, and a prefetch from last session's spot would miss.
   const hasLocationFix = userCoords != null;
@@ -1348,14 +1378,7 @@ export default function App() {
           currentUserId={currentUserId}
           liveNowOpen={liveNowOpen}
           mapMinuteEpoch={mapMinuteEpoch}
-          onOpenMessages={() => {
-            if (!currentUserId) {
-              setSignInGate("chat");
-              return;
-            }
-            setMessengerFocus(null);
-            setMessagesOpen(true);
-          }}
+          onShopPrefetch={prefetchShopScreen}
         />
       </div>
 
