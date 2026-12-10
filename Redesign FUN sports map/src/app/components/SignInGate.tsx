@@ -13,7 +13,9 @@ export type SignInGateAction =
   | "edit"
   | "photo"
   | "players"
-  | "feed";
+  | "feed"
+  | "save"
+  | "checkout";
 
 /**
  * One line for what they were reaching for, one for what an account gives them.
@@ -59,6 +61,14 @@ const COPY: Record<SignInGateAction, { title: string; body: string }> = {
   feed: {
     title: "Create an account to open the feed",
     body: "Recaps, notes and what players near you are up to this week.",
+  },
+  save: {
+    title: "Create an account to save this",
+    body: "Saved gear follows you to any phone you sign in on.",
+  },
+  checkout: {
+    title: "Create an account to check out",
+    body: "Your bag comes with you — orders, receipts and tracking live on your profile.",
   },
 };
 

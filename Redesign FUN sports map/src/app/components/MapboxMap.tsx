@@ -176,10 +176,6 @@ function venueGlLayersReady(map: import("mapbox-gl").Map): boolean {
 // gradient movements produce an identical string and the write is skipped.
 
 const MAPBOX_TOKEN = (import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined)?.trim() || undefined;
-/** Studio style URL; override with `VITE_MAPBOX_STYLE_URL` in .env if you publish a new style. */
-const MAP_STYLE_URL =
-  (import.meta.env.VITE_MAPBOX_STYLE_URL as string | undefined)?.trim() ||
-  "mapbox://styles/trcpoet/cmn1l2br1003e01s52y4q9uzt";
 /**
  * Local, so the fallback avatar costs no third-party connection on the map's
  * critical path. The Unsplash URL this replaced served a 100x100 JPEG into a
@@ -485,7 +481,7 @@ export function MapboxMap(props: MapboxMapProps) {
   const [venueLayerEpoch, setVenueLayerEpoch] = useState(0);
   /** Bumps after each basemap style swap so GL layer effects re-bind even if mapLoaded batches. */
   const [basemapStyleEpoch, setBasemapStyleEpoch] = useState(0);
-  const activeStyleUrl = (mapStyleUrl ?? "").trim() || MAP_STYLE_URL;
+  const activeStyleUrl = (mapStyleUrl ?? "").trim() || MapCfg.MAP_STYLE_URL;
   const activeStyleUrlRef = useRef(activeStyleUrl);
   activeStyleUrlRef.current = activeStyleUrl;
   const userCoordsRef = useRef(userCoords);

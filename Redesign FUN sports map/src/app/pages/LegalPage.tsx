@@ -8,9 +8,10 @@ const OTHER_LINKS: { slug: LegalDocument["slug"]; label: string }[] = [
   { slug: "privacy", label: "Privacy" },
   { slug: "guidelines", label: "Community Guidelines" },
   { slug: "child-safety", label: "Child Safety" },
+  { slug: "terms-of-sale", label: "Terms of Sale" },
 ];
 
-/** /terms, /privacy, /guidelines and /child-safety. Public: guests read them before signing up. */
+/** /terms, /privacy, /guidelines, /child-safety and /terms-of-sale. Public: guests read them before signing up. */
 export default function LegalPage({ slug }: { slug: LegalDocument["slug"] }) {
   const doc = LEGAL_DOCUMENTS[slug];
 
@@ -35,7 +36,7 @@ export default function LegalPage({ slug }: { slug: LegalDocument["slug"] }) {
         </Link>
 
         <h1 className="mt-4 text-3xl font-semibold text-white">{doc.title}</h1>
-        <p className="mt-2 text-sm text-slate-400">Last updated {LEGAL_VERSION}</p>
+        <p className="mt-2 text-sm text-slate-400">Last updated {doc.updated ?? LEGAL_VERSION}</p>
         <p className="mt-4 text-base leading-relaxed text-slate-300">{doc.summary}</p>
 
         {doc.sections.map((section) => (

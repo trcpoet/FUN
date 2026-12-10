@@ -3,6 +3,14 @@
  * Adjust thresholds here rather than hunting through MapboxMap.tsx.
  */
 
+/**
+ * The map's Studio style; override with `VITE_MAPBOX_STYLE_URL` in .env if you publish a
+ * new one. The shop's map card renders the same style through the Static Images API.
+ */
+export const MAP_STYLE_URL =
+  (import.meta.env.VITE_MAPBOX_STYLE_URL as string | undefined)?.trim() ||
+  "mapbox://styles/trcpoet/cmn1l2br1003e01s52y4q9uzt";
+
 /** Venue footprint (polygon) fill — default calm state */
 // IMPORTANT: polygon opacity is also controlled by `fill-opacity` in Mapbox style,
 // so these colors should NOT include extra alpha (otherwise it becomes nearly invisible).

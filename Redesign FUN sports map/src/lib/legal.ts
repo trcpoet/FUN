@@ -30,10 +30,16 @@ export function acceptedDocumentsPayload(): Record<AcceptedDocument, string> {
 
 export type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
 export type LegalDocument = {
-  slug: "terms" | "privacy" | "guidelines" | "child-safety";
+  slug: "terms" | "privacy" | "guidelines" | "child-safety" | "terms-of-sale";
   title: string;
   summary: string;
   sections: LegalSection[];
+  /**
+   * When this document last changed, if not on LEGAL_VERSION. The Terms of Sale are
+   * not one of the documents every member accepts (AcceptedDocument), so they carry
+   * their own date and changing them never sends anyone back through account setup.
+   */
+  updated?: string;
 };
 
 const C = COMPANY;
@@ -304,9 +310,71 @@ const CHILD_SAFETY: LegalDocument = {
   ],
 };
 
+const TERMS_OF_SALE: LegalDocument = {
+  slug: "terms-of-sale",
+  title: "Terms of Sale",
+  updated: "2026-12-09",
+  summary:
+    "How buying from the FUN Shop works: who can order, how prices, payment, shipping and returns work, and what happens if something goes wrong.",
+  sections: [
+    {
+      heading: "1. Test mode",
+      paragraphs: [
+        "The FUN Shop is currently running in test mode. Checkout uses Stripe's test environment: test cards are accepted, no real card is charged, and no goods are shipped. These terms describe how the shop will work once it sells for real; we will say clearly on the shop when that changes.",
+      ],
+    },
+    {
+      heading: "2. Who sells, and who can buy",
+      bullets: [
+        `The FUN Shop is run by ${C.name} ("FUN", "we"). Orders are made with us, not with other players.`,
+        "You need a FUN account and must be 18 or older to place an order. Members under 18 can browse the shop but cannot check out.",
+        "Your Terms of Service, Privacy Policy and Community Guidelines also apply when you use the shop.",
+      ],
+    },
+    {
+      heading: "3. Prices and payment",
+      bullets: [
+        "Prices are in US dollars. Taxes, if any, are shown at checkout before you pay.",
+        "We check every price and every item's availability on our server when you check out — a price shown in an old tab is not a promise.",
+        "Payment is processed by Stripe. We never see or store your full card number.",
+        "If we make an obvious pricing mistake we may cancel the order and refund you in full.",
+      ],
+    },
+    {
+      heading: "4. Your order",
+      bullets: [
+        "Starting checkout holds the items in your bag for 30 minutes. If you don't finish in that time, they go back on sale and nothing is charged.",
+        "Your order is confirmed once payment succeeds. You'll see it under Your orders, and Stripe emails a receipt.",
+        "In the rare case an item can't be fulfilled after you've paid, we'll contact you and refund that item.",
+      ],
+    },
+    {
+      heading: "5. Shipping",
+      bullets: [
+        "We ship to addresses in the United States and Canada.",
+        "Standard shipping (3–5 business days) is free on orders of $75 or more and $6.95 below that. Express (1–2 business days) is $14.95.",
+        "Delivery times are estimates, not guarantees.",
+      ],
+    },
+    {
+      heading: "6. Returns and refunds",
+      bullets: [
+        "You can return unworn, unused items in their original condition within 30 days of delivery.",
+        "Refunds go back to the original payment method within 10 business days of us receiving the return.",
+        "Items that arrive damaged or wrong are replaced or refunded at our cost — tell us within 14 days.",
+      ],
+    },
+    {
+      heading: "7. Contact",
+      paragraphs: [`Questions about an order: ${C.email}. Include the order number shown on your receipt.`],
+    },
+  ],
+};
+
 export const LEGAL_DOCUMENTS: Record<LegalDocument["slug"], LegalDocument> = {
   terms: TERMS,
   privacy: PRIVACY,
   guidelines: GUIDELINES,
   "child-safety": CHILD_SAFETY,
+  "terms-of-sale": TERMS_OF_SALE,
 };
