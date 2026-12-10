@@ -15,6 +15,8 @@
  * states are always on show.
  */
 
+import { artPath, type ArtKind } from "../../src/lib/shop/art";
+
 export type ColorFamily =
   | "black" | "white" | "grey" | "blue" | "cyan" | "green" | "red"
   | "orange" | "yellow" | "purple" | "pink" | "brown" | "multi";
@@ -33,6 +35,8 @@ export type CatalogColorway = {
   saleCents?: number;
   /** How this colorway looks, for the product photo prompt. */
   look: string;
+  /** Body, accent and trim colors for the illustrated product art (see src/lib/shop/art.ts). */
+  colors: [string, string, string];
 };
 
 export type CatalogProduct = {
@@ -56,6 +60,8 @@ export type CatalogProduct = {
   sizes: SizeDef[];
   /** What the product is, for the photo prompt. */
   photo: string;
+  /** Which illustration draws it until a photo exists. */
+  art: ArtKind;
   colorways: CatalogColorway[];
 };
 
@@ -132,10 +138,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 12900,
     sizes: SHOES,
     photo: "a modern high-top basketball sneaker with a sculpted midsole and a herringbone outsole",
+    art: "sneaker-high",
     colorways: [
-      { key: "MID", name: "Midnight / Cyan", family: "black", hex: "#0b0f1a", look: "midnight black upper with electric cyan accents and a white midsole" },
-      { key: "GLC", name: "Glacier White", family: "white", hex: "#f1f4f8", look: "clean all-white upper with subtle light grey overlays" },
-      { key: "BLZ", name: "Blaze Red", family: "red", hex: "#d7322b", saleCents: 9900, look: "bold red upper with black accents and a white midsole" },
+      { key: "MID", name: "Midnight / Cyan", family: "black", hex: "#0b0f1a", look: "midnight black upper with electric cyan accents and a white midsole", colors: ["#0b0f1a", "#00d9e6", "#f1f4f8"] },
+      { key: "GLC", name: "Glacier White", family: "white", hex: "#f1f4f8", look: "clean all-white upper with subtle light grey overlays", colors: ["#f1f4f8", "#c9d1db", "#ffffff"] },
+      { key: "BLZ", name: "Blaze Red", family: "red", hex: "#d7322b", saleCents: 9900, look: "bold red upper with black accents and a white midsole", colors: ["#d7322b", "#0b0f1a", "#f4f4f2"] },
     ],
   },
   {
@@ -154,9 +161,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 10900,
     sizes: SHOES,
     photo: "a low-top indoor court sneaker with a gum rubber outsole",
+    art: "sneaker-low",
     colorways: [
-      { key: "BON", name: "Bone / Gum", family: "white", hex: "#ece4d6", look: "bone off-white mesh upper with a tan gum sole" },
-      { key: "SLT", name: "Slate", family: "grey", hex: "#5b6573", look: "slate grey mesh upper with a darker grey sole" },
+      { key: "BON", name: "Bone / Gum", family: "white", hex: "#ece4d6", look: "bone off-white mesh upper with a tan gum sole", colors: ["#ece4d6", "#b98a57", "#c2894f"] },
+      { key: "SLT", name: "Slate", family: "grey", hex: "#5b6573", look: "slate grey mesh upper with a darker grey sole", colors: ["#5b6573", "#2f3540", "#3a4049"] },
     ],
   },
   {
@@ -176,10 +184,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 13900,
     sizes: SHOES,
     photo: "a lightweight road running shoe with a thick rocker foam midsole and a knit upper",
+    art: "runner",
     colorways: [
-      { key: "VLT", name: "Volt Rush", family: "yellow", hex: "#d4f53c", look: "neon volt yellow knit upper with a white midsole and black details" },
-      { key: "CRB", name: "Carbon", family: "black", hex: "#1c1f26", look: "carbon black knit upper with a black midsole and subtle reflective details" },
-      { key: "OCN", name: "Ocean", family: "blue", hex: "#1f6fd1", look: "ocean blue knit upper with a white midsole" },
+      { key: "VLT", name: "Volt Rush", family: "yellow", hex: "#d4f53c", look: "neon volt yellow knit upper with a white midsole and black details", colors: ["#d4f53c", "#0b0f1a", "#f6f7f9"] },
+      { key: "CRB", name: "Carbon", family: "black", hex: "#1c1f26", look: "carbon black knit upper with a black midsole and subtle reflective details", colors: ["#1c1f26", "#8a93a3", "#2a2e36"] },
+      { key: "OCN", name: "Ocean", family: "blue", hex: "#1f6fd1", look: "ocean blue knit upper with a white midsole", colors: ["#1f6fd1", "#f6f7f9", "#f6f7f9"] },
     ],
   },
   {
@@ -198,9 +207,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 14900,
     sizes: SHOES,
     photo: "a rugged trail running shoe with aggressive lugs and a protective toe cap",
+    art: "trail",
     colorways: [
-      { key: "MOS", name: "Moss", family: "green", hex: "#4f6b3a", look: "moss green upper with black overlays and an amber outsole" },
-      { key: "SND", name: "Sandstone", family: "brown", hex: "#b08a5b", saleCents: 11900, look: "sandstone tan upper with brown overlays and a dark outsole" },
+      { key: "MOS", name: "Moss", family: "green", hex: "#4f6b3a", look: "moss green upper with black overlays and an amber outsole", colors: ["#4f6b3a", "#e0a64a", "#e8e2d4"] },
+      { key: "SND", name: "Sandstone", family: "brown", hex: "#b08a5b", saleCents: 11900, look: "sandstone tan upper with brown overlays and a dark outsole", colors: ["#b08a5b", "#3b2f25", "#efe6d6"] },
     ],
   },
   {
@@ -219,9 +229,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 11900,
     sizes: SHOES,
     photo: "a sleek firm-ground soccer cleat with bladed studs",
+    art: "cleat",
     colorways: [
-      { key: "EMB", name: "Ember Orange", family: "orange", hex: "#f2641c", look: "bright ember orange upper with black studs" },
-      { key: "SHD", name: "Shadow", family: "black", hex: "#14161b", look: "matte shadow black upper with a cyan heel detail" },
+      { key: "EMB", name: "Ember Orange", family: "orange", hex: "#f2641c", look: "bright ember orange upper with black studs", colors: ["#f2641c", "#0b0f1a", "#1b1d21"] },
+      { key: "SHD", name: "Shadow", family: "black", hex: "#14161b", look: "matte shadow black upper with a cyan heel detail", colors: ["#14161b", "#00d9e6", "#2a2e36"] },
     ],
   },
   {
@@ -240,9 +251,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 3500,
     sizes: SLIDES,
     photo: "a pair of cushioned sport slide sandals with a wide strap",
+    art: "slide",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#111318", look: "all black with a tonal embossed strap" },
-      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "bright cyan strap on a black footbed" },
+      { key: "BLK", name: "Black", family: "black", hex: "#111318", look: "all black with a tonal embossed strap", colors: ["#111318", "#1f232b", "#8a93a3"] },
+      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "bright cyan strap on a black footbed", colors: ["#111318", "#00d9e6", "#0b0f1a"] },
     ],
   },
 
@@ -264,10 +276,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 3200,
     sizes: APPAREL,
     photo: "a crew-neck athletic t-shirt laid flat",
+    art: "tee",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with a small cyan FUN wordmark on the chest" },
-      { key: "WHT", name: "White", family: "white", hex: "#f6f7f9", look: "solid white with a small black FUN wordmark on the chest" },
-      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "bright cyan with a small black FUN wordmark on the chest" },
+      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with a small cyan FUN wordmark on the chest", colors: ["#121417", "#00d9e6", "#121417"] },
+      { key: "WHT", name: "White", family: "white", hex: "#f6f7f9", look: "solid white with a small black FUN wordmark on the chest", colors: ["#f6f7f9", "#0b0f1a", "#f6f7f9"] },
+      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "bright cyan with a small black FUN wordmark on the chest", colors: ["#00d9e6", "#0b0f1a", "#00d9e6"] },
     ],
   },
   {
@@ -286,10 +299,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 4000,
     sizes: APPAREL,
     photo: "a pair of basketball shorts laid flat",
+    art: "shorts",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with grey side mesh panels" },
-      { key: "NVY", name: "Navy", family: "blue", hex: "#1b2a4a", look: "deep navy with lighter navy side mesh panels" },
-      { key: "RED", name: "Red", family: "red", hex: "#c9282d", saleCents: 2800, look: "bright red with white piping" },
+      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with grey side mesh panels", colors: ["#121417", "#5b6573", "#f6f7f9"] },
+      { key: "NVY", name: "Navy", family: "blue", hex: "#1b2a4a", look: "deep navy with lighter navy side mesh panels", colors: ["#1b2a4a", "#33497a", "#f6f7f9"] },
+      { key: "RED", name: "Red", family: "red", hex: "#c9282d", saleCents: 2800, look: "bright red with white piping", colors: ["#c9282d", "#f6f7f9", "#f6f7f9"] },
     ],
   },
   {
@@ -308,10 +322,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 6800,
     sizes: APPAREL,
     photo: "a pair of high-rise training leggings laid flat",
+    art: "leggings",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#111216", look: "solid matte black" },
-      { key: "PLM", name: "Plum", family: "purple", hex: "#5b2d5e", look: "deep plum purple" },
-      { key: "SGE", name: "Sage", family: "green", hex: "#9caf88", look: "soft sage green" },
+      { key: "BLK", name: "Black", family: "black", hex: "#111216", look: "solid matte black", colors: ["#111216", "#00d9e6", "#111216"] },
+      { key: "PLM", name: "Plum", family: "purple", hex: "#5b2d5e", look: "deep plum purple", colors: ["#5b2d5e", "#f2c6e0", "#5b2d5e"] },
+      { key: "SGE", name: "Sage", family: "green", hex: "#9caf88", look: "soft sage green", colors: ["#9caf88", "#f6f7f9", "#9caf88"] },
     ],
   },
   {
@@ -330,9 +345,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 4200,
     sizes: APPAREL,
     photo: "a racerback sports bra laid flat",
+    art: "bra",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#111216", look: "solid black" },
-      { key: "BLS", name: "Blush", family: "pink", hex: "#e8a5b5", look: "soft blush pink" },
+      { key: "BLK", name: "Black", family: "black", hex: "#111216", look: "solid black", colors: ["#111216", "#00d9e6", "#111216"] },
+      { key: "BLS", name: "Blush", family: "pink", hex: "#e8a5b5", look: "soft blush pink", colors: ["#e8a5b5", "#f6f7f9", "#e8a5b5"] },
     ],
   },
   {
@@ -352,10 +368,11 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 6500,
     sizes: APPAREL,
     photo: "a pullover fleece hoodie laid flat",
+    art: "hoodie",
     colorways: [
-      { key: "HGR", name: "Heather Grey", family: "grey", hex: "#a3a8b0", look: "heather grey with a small FUN wordmark on the chest" },
-      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with a small cyan FUN wordmark on the chest" },
-      { key: "FOR", name: "Forest", family: "green", hex: "#24442f", saleCents: 4900, look: "deep forest green with a small cream FUN wordmark" },
+      { key: "HGR", name: "Heather Grey", family: "grey", hex: "#a3a8b0", look: "heather grey with a small FUN wordmark on the chest", colors: ["#a3a8b0", "#0b0f1a", "#f6f7f9"] },
+      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "solid black with a small cyan FUN wordmark on the chest", colors: ["#121417", "#00d9e6", "#f6f7f9"] },
+      { key: "FOR", name: "Forest", family: "green", hex: "#24442f", saleCents: 4900, look: "deep forest green with a small cream FUN wordmark", colors: ["#24442f", "#efe6d6", "#efe6d6"] },
     ],
   },
   {
@@ -374,9 +391,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 9500,
     sizes: APPAREL,
     photo: "a lightweight zip-up running jacket with a hood, laid flat",
+    art: "shell",
     colorways: [
-      { key: "CYB", name: "Cyan / Black", family: "cyan", hex: "#00c8d4", look: "cyan body with black sleeves and zipper" },
-      { key: "SGO", name: "Signal Orange", family: "orange", hex: "#ff7a1a", saleCents: 7500, look: "high-visibility signal orange with black zipper" },
+      { key: "CYB", name: "Cyan / Black", family: "cyan", hex: "#00c8d4", look: "cyan body with black sleeves and zipper", colors: ["#00c8d4", "#121417", "#f6f7f9"] },
+      { key: "SGO", name: "Signal Orange", family: "orange", hex: "#ff7a1a", saleCents: 7500, look: "high-visibility signal orange with black zipper", colors: ["#ff7a1a", "#121417", "#f6f7f9"] },
     ],
   },
   {
@@ -395,9 +413,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 3800,
     sizes: APPAREL,
     photo: "a reversible sleeveless basketball jersey laid flat",
+    art: "jersey-tank",
     colorways: [
-      { key: "RYL", name: "Royal / White", family: "blue", hex: "#1d4ed8", look: "royal blue with white trim, the white side peeking at the armholes" },
-      { key: "CRM", name: "Crimson / White", family: "red", hex: "#b4232c", look: "crimson red with white trim, the white side peeking at the armholes" },
+      { key: "RYL", name: "Royal / White", family: "blue", hex: "#1d4ed8", look: "royal blue with white trim, the white side peeking at the armholes", colors: ["#1d4ed8", "#f6f7f9", "#f6f7f9"] },
+      { key: "CRM", name: "Crimson / White", family: "red", hex: "#b4232c", look: "crimson red with white trim, the white side peeking at the armholes", colors: ["#b4232c", "#f6f7f9", "#f6f7f9"] },
     ],
   },
   {
@@ -416,9 +435,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 5500,
     sizes: APPAREL,
     photo: "a short-sleeve soccer jersey with a V-neck, laid flat",
+    art: "jersey-soccer",
     colorways: [
-      { key: "PGR", name: "Pitch Green", family: "green", hex: "#138a4b", look: "pitch green with thin white pinstripes" },
-      { key: "SUN", name: "Sunset", family: "orange", hex: "#f38b2a", look: "sunset orange fading to coral with a navy collar" },
+      { key: "PGR", name: "Pitch Green", family: "green", hex: "#138a4b", look: "pitch green with thin white pinstripes", colors: ["#138a4b", "#1fae62", "#f6f7f9"] },
+      { key: "SUN", name: "Sunset", family: "orange", hex: "#f38b2a", look: "sunset orange fading to coral with a navy collar", colors: ["#f38b2a", "#ff6f61", "#1b2a4a"] },
     ],
   },
   {
@@ -437,9 +457,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 1800,
     sizes: SOCKS,
     photo: "three pairs of crew-length athletic socks fanned out",
+    art: "socks",
     colorways: [
-      { key: "WHT", name: "White", family: "white", hex: "#f7f8fa", look: "white with a cyan stripe at the cuff" },
-      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "black with a cyan stripe at the cuff" },
+      { key: "WHT", name: "White", family: "white", hex: "#f7f8fa", look: "white with a cyan stripe at the cuff", colors: ["#f7f8fa", "#00d9e6", "#f7f8fa"] },
+      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "black with a cyan stripe at the cuff", colors: ["#141518", "#00d9e6", "#141518"] },
     ],
   },
 
@@ -461,8 +482,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 3500,
     sizes: ballSizes(5, 6, 7),
     photo: "a basketball with deep channels and a pebbled cover",
+    art: "basketball",
     colorways: [
-      { key: "ORG", name: "Classic Orange", family: "orange", hex: "#e26b1f", look: "classic orange with black channels and a small FUN Lab logo" },
+      { key: "ORG", name: "Classic Orange", family: "orange", hex: "#e26b1f", look: "classic orange with black channels and a small FUN Lab logo", colors: ["#e26b1f", "#0b0f1a", "#1b1d21"] },
     ],
   },
   {
@@ -481,9 +503,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 3000,
     sizes: ballSizes(3, 4, 5),
     photo: "a modern soccer ball with bold geometric panels",
+    art: "soccer-ball",
     colorways: [
-      { key: "WCY", name: "White / Cyan", family: "white", hex: "#f4f7fa", look: "white with cyan and black geometric graphics" },
-      { key: "HVY", name: "Hi-Vis Yellow", family: "yellow", hex: "#f2e600", look: "hi-vis yellow with black geometric graphics" },
+      { key: "WCY", name: "White / Cyan", family: "white", hex: "#f4f7fa", look: "white with cyan and black geometric graphics", colors: ["#f4f7fa", "#00d9e6", "#0b0f1a"] },
+      { key: "HVY", name: "Hi-Vis Yellow", family: "yellow", hex: "#f2e600", look: "hi-vis yellow with black geometric graphics", colors: ["#f2e600", "#0b0f1a", "#3a4049"] },
     ],
   },
   {
@@ -502,8 +525,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 2800,
     sizes: ONE_SIZE,
     photo: "a volleyball with curved panels",
+    art: "volleyball",
     colorways: [
-      { key: "SNS", name: "Sun / Sky", family: "multi", hex: "#f7c948", look: "panels in sun yellow, sky blue and white" },
+      { key: "SNS", name: "Sun / Sky", family: "multi", hex: "#f7c948", look: "panels in sun yellow, sky blue and white", colors: ["#f7c948", "#3b82f6", "#f6f7f9"] },
     ],
   },
   {
@@ -526,8 +550,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
       { size: "4 3/8", sort: 3375 },
     ],
     photo: "a graphite tennis racket",
+    art: "racket",
     colorways: [
-      { key: "BCY", name: "Black / Cyan", family: "black", hex: "#101317", saleCents: 14900, look: "glossy black frame with cyan accents and a white string bed" },
+      { key: "BCY", name: "Black / Cyan", family: "black", hex: "#101317", saleCents: 14900, look: "glossy black frame with cyan accents and a white string bed", colors: ["#101317", "#00d9e6", "#f6f7f9"] },
     ],
   },
   {
@@ -547,9 +572,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 8900,
     sizes: ONE_SIZE,
     photo: "two pickleball paddles crossed with pickleballs beside them",
+    art: "paddles",
     colorways: [
-      { key: "CYW", name: "Cyan Wave", family: "cyan", hex: "#00c8d4", look: "cyan paddles with a dark wave graphic and yellow balls" },
-      { key: "CRL", name: "Coral", family: "pink", hex: "#ff7f6e", look: "coral paddles with a white graphic and white balls" },
+      { key: "CYW", name: "Cyan Wave", family: "cyan", hex: "#00c8d4", look: "cyan paddles with a dark wave graphic and yellow balls", colors: ["#00c8d4", "#0b0f1a", "#f2e600"] },
+      { key: "CRL", name: "Coral", family: "pink", hex: "#ff7f6e", look: "coral paddles with a white graphic and white balls", colors: ["#ff7f6e", "#f6f7f9", "#f6f7f9"] },
     ],
   },
   {
@@ -567,8 +593,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 600,
     sizes: ONE_SIZE,
     photo: "a can of three tennis balls with one ball beside it",
+    art: "ball-can",
     colorways: [
-      { key: "OPT", name: "Optic Yellow", family: "yellow", hex: "#dfff4f", look: "optic yellow balls and a clear can with a black cap" },
+      { key: "OPT", name: "Optic Yellow", family: "yellow", hex: "#dfff4f", look: "optic yellow balls and a clear can with a black cap", colors: ["#dfff4f", "#0b0f1a", "#c7d0db"] },
     ],
   },
   {
@@ -588,8 +615,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     sizePriceCents: { "8 kg": 3500, "12 kg": 4500, "16 kg": 5500, "20 kg": 6500, "24 kg": 7500 },
     sizes: [8, 12, 16, 20, 24].map((kg) => ({ size: `${kg} kg`, sort: 4000 + kg })),
     photo: "a cast iron kettlebell",
+    art: "kettlebell",
     colorways: [
-      { key: "MBK", name: "Matte Black", family: "black", hex: "#1a1b1e", look: "matte black powder coat with the weight printed in cyan" },
+      { key: "MBK", name: "Matte Black", family: "black", hex: "#1a1b1e", look: "matte black powder coat with the weight printed in cyan", colors: ["#1a1b1e", "#00d9e6", "#1a1b1e"] },
     ],
   },
   {
@@ -608,9 +636,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 7800,
     sizes: ONE_SIZE,
     photo: "a yoga mat partly rolled out",
+    art: "yoga-mat",
     colorways: [
-      { key: "SGE", name: "Sage", family: "green", hex: "#9caf88", look: "sage green with subtle alignment lines" },
-      { key: "CHR", name: "Charcoal", family: "grey", hex: "#3d4148", look: "charcoal grey with subtle alignment lines" },
+      { key: "SGE", name: "Sage", family: "green", hex: "#9caf88", look: "sage green with subtle alignment lines", colors: ["#9caf88", "#1b1d21", "#f6f7f9"] },
+      { key: "CHR", name: "Charcoal", family: "grey", hex: "#3d4148", look: "charcoal grey with subtle alignment lines", colors: ["#3d4148", "#00d9e6", "#f6f7f9"] },
     ],
   },
   {
@@ -628,9 +657,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 2200,
     sizes: ONE_SIZE,
     photo: "a speed jump rope with slim aluminum handles, loosely coiled",
+    art: "jump-rope",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "black handles and a black cable" },
-      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "cyan handles and a black cable" },
+      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "black handles and a black cable", colors: ["#141518", "#5b6573", "#141518"] },
+      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "cyan handles and a black cable", colors: ["#00d9e6", "#0b0f1a", "#141518"] },
     ],
   },
   {
@@ -648,8 +678,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 2500,
     sizes: ONE_SIZE,
     photo: "five fabric resistance loop bands stacked in a fan",
+    art: "bands",
     colorways: [
-      { key: "MLT", name: "Multi", family: "multi", hex: "#7c3aed", look: "bands in graduated colors from light grey to deep purple" },
+      { key: "MLT", name: "Multi", family: "multi", hex: "#7c3aed", look: "bands in graduated colors from light grey to deep purple", colors: ["#7c3aed", "#7c3aed", "#7c3aed"] },
     ],
   },
   {
@@ -667,8 +698,9 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 1800,
     sizes: ONE_SIZE,
     photo: "a stack of flexible disc cones on a carry holder with a few laid out",
+    art: "cones",
     colorways: [
-      { key: "HVO", name: "Hi-Vis Orange", family: "orange", hex: "#ff6a00", look: "hi-vis orange cones" },
+      { key: "HVO", name: "Hi-Vis Orange", family: "orange", hex: "#ff6a00", look: "hi-vis orange cones", colors: ["#ff6a00", "#1b1d21", "#ff6a00"] },
     ],
   },
 
@@ -690,9 +722,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 6500,
     sizes: ONE_SIZE,
     photo: "a sporty duffel bag with a side shoe pocket",
+    art: "duffel",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "black with a small reflective FUN Lab logo" },
-      { key: "CYB", name: "Cyan / Black", family: "cyan", hex: "#00c8d4", look: "cyan body with black base and straps" },
+      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "black with a small reflective FUN Lab logo", colors: ["#121417", "#5b6573", "#8a93a3"] },
+      { key: "CYB", name: "Cyan / Black", family: "cyan", hex: "#00c8d4", look: "cyan body with black base and straps", colors: ["#00c8d4", "#121417", "#121417"] },
     ],
   },
   {
@@ -714,9 +747,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
       { size: "32 oz", sort: 5032 },
     ],
     photo: "an insulated steel water bottle with a chug lid",
+    art: "bottle",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "matte black with a small cyan FUN Lab logo" },
-      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "glossy cyan with a black lid" },
+      { key: "BLK", name: "Black", family: "black", hex: "#141518", look: "matte black with a small cyan FUN Lab logo", colors: ["#141518", "#00d9e6", "#1f232b"] },
+      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "glossy cyan with a black lid", colors: ["#00d9e6", "#0b0f1a", "#0b0f1a"] },
     ],
   },
   {
@@ -734,9 +768,10 @@ export const SHOP_PRODUCTS: CatalogProduct[] = [
     priceCents: 2800,
     sizes: ONE_SIZE,
     photo: "a six-panel athletic cap with a curved brim",
+    art: "cap",
     colorways: [
-      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "black with a small cyan FUN wordmark" },
-      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "cyan with a small black FUN wordmark" },
+      { key: "BLK", name: "Black", family: "black", hex: "#121417", look: "black with a small cyan FUN wordmark", colors: ["#121417", "#00d9e6", "#121417"] },
+      { key: "CYN", name: "FUN Cyan", family: "cyan", hex: "#00d9e6", look: "cyan with a small black FUN wordmark", colors: ["#00d9e6", "#0b0f1a", "#00d9e6"] },
     ],
   },
 ];
@@ -806,4 +841,10 @@ export function photoPromptFor(product: CatalogProduct, colorway: CatalogColorwa
     "seamless light grey background, sharp focus, photorealistic, no people, no text other than what is described,",
     "no real-world brand logos.",
   ].join(" ");
+}
+
+/** The illustrated image path for one colorway: `art:<kind>?p=…&a=…&t=…`. */
+export function artPathFor(product: CatalogProduct, colorway: CatalogColorway): string {
+  const [p, a, t] = colorway.colors;
+  return artPath({ kind: product.art, p, a, t });
 }

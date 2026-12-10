@@ -46,6 +46,9 @@ const ShopCart = lazy(() => import("./app/pages/shop/ShopCart.tsx"));
 const ShopSaved = lazy(() => import("./app/pages/shop/ShopSaved.tsx"));
 const ShopOrders = lazy(() => import("./app/pages/shop/ShopOrders.tsx"));
 const ShopOrder = lazy(() => import("./app/pages/shop/ShopOrder.tsx"));
+// Development only: every product illustration in every colorway, for reviewing the art.
+// The condition is a build-time constant, so production bundles leave the page out.
+const ArtContactSheet = import.meta.env.DEV ? lazy(() => import("./app/pages/shop/ArtContactSheet.tsx")) : null;
 
 function RouteFallback() {
   return <FunOrbitLoader />;
@@ -275,6 +278,7 @@ root.render(
             <Route path="/shop" element={<ShopHome />} />
             <Route path="/shop/browse" element={<ShopBrowse />} />
             <Route path="/shop/p/:slug" element={<ShopProduct />} />
+            {ArtContactSheet ? <Route path="/shop/_art" element={<ArtContactSheet />} /> : null}
             <Route path="/shop/cart" element={<ShopCart />} />
             <Route
               path="/shop/saved"

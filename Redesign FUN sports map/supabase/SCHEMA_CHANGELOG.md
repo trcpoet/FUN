@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-10 — Shop cards know each color's picture
+
+`20261210120000_shop_card_swatch_images.sql`.
+
+A card's color dots now carry that color's image, so a shopper can preview colors on
+the grid. Product images are, for now, illustrations addressed as
+`art:<drawing>?p=…&a=…&t=…` (body, accent and trim colors) — drawn by the client, a few
+hundred bytes each — written by `scripts/seed-shop.mts`; a real photo replaces the row.
+
 ## 2026-12-09 — The shop: a catalog anyone can browse, orders only the server writes
 
 `20261209120000_shop_schema.sql`, `20261209130000_shop_catalog_reads.sql`,

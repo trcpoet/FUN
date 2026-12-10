@@ -11,6 +11,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { shopImageUrl } from "../../../lib/api";
+import { parseArtPath } from "../../../lib/shop/art";
+import { ProductIllustration } from "./art/ProductIllustration";
 import { formatPrice, percentOff } from "../../../lib/shop/money";
 import type { ColorFamily, Swatch } from "../../../lib/shop/types";
 import { cn } from "../ui/utils";
@@ -87,8 +89,31 @@ export function ProductArt({
   priority?: boolean;
   sizes?: string;
 }) {
-  const url = shopImageUrl(imagePath);
+  const art = parseArtPath(imagePath);
+  const url = art ? null : shopImageUrl(imagePath);
   const [failed, setFailed] = useState<string | null>(null);
+
+  // Illustrated art: the product drawn in its colorway on a light studio tile — the
+  // way product photos are usually shot, so real photos can replace it seamlessly.
+  if (art) {
+    return (
+      <div
+        {...(alt ? { role: "img", "aria-label": alt } : { "aria-hidden": true })}
+        className={cn(
+          "relative flex size-full items-center justify-center overflow-hidden",
+          "bg-[radial-gradient(120%_100%_at_50%_28%,#f8fafc_0%,#e8edf3_58%,#d4dbe4_100%)]",
+          className,
+        )}
+      >
+        <ProductIllustration spec={art} className="size-[90%]" />
+        {watermark ? (
+          <span aria-hidden className="absolute bottom-4 left-4 right-4 truncate text-[11px] font-black uppercase tracking-[0.3em] text-slate-900/45">
+            {watermark}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
 
   if (url && failed !== url) {
     return (

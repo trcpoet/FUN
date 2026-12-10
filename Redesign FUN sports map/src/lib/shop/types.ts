@@ -10,7 +10,12 @@ export type ColorFamily =
   | "black" | "white" | "grey" | "blue" | "cyan" | "green" | "red"
   | "orange" | "yellow" | "purple" | "pink" | "brown" | "multi";
 
-export type Swatch = { name: string; hex: string };
+export type Swatch = {
+  name: string;
+  hex: string;
+  /** The colorway's first image (photo path or `art:` illustration), for switching a card. */
+  image?: string | null;
+};
 
 /** One grid card — `shop_product_cards`, via search, home shelves, related, wishlist. */
 export type ShopProductCard = {

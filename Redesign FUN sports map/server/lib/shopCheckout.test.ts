@@ -109,6 +109,7 @@ describe("helpers", () => {
     );
     expect(publicImageUrl("https://p.supabase.co", "https://cdn.test/x.webp")).toBe("https://cdn.test/x.webp");
     expect(publicImageUrl("https://p.supabase.co", null)).toBeNull();
+    expect(publicImageUrl("https://p.supabase.co", "art:tee?p=121417&a=00d9e6&t=121417")).toBeNull();
   });
 
   it("reads a bearer token", () => {

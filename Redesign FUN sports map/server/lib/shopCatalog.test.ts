@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { SPORTS_CATALOG } from "../../src/lib/sportsCatalog";
+import { parseArtPath } from "../../src/lib/shop/art";
 import {
   SHOP_BRANDS,
   SHOP_CATEGORIES,
   SHOP_PRODUCTS,
+  artPathFor,
   imagePathFor,
   photoPromptFor,
   seedStock,
@@ -118,6 +120,17 @@ describe("shop catalog", () => {
     const prompt = photoPromptFor(shoe, shoe.colorways[0]);
     expect(prompt).toContain("basketball sneaker");
     expect(prompt).toContain("no real-world brand logos");
+  });
+
+  it("gives every colorway a drawable illustration in its own colors", () => {
+    for (const p of SHOP_PRODUCTS) {
+      for (const c of p.colorways) {
+        const spec = parseArtPath(artPathFor(p, c));
+        expect(spec, `${p.slug}/${c.key}`).not.toBeNull();
+        expect(spec?.kind).toBe(p.art);
+        expect(spec?.p).toBe(c.colors[0].toLowerCase());
+      }
+    }
   });
 
   it("has a featured product in at least three departments", () => {

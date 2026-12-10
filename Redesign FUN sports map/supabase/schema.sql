@@ -10,9 +10,12 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-09T23:43:46.822Z
+-- Generated: 2026-12-10T04:47:24.521Z
 
 set search_path = public;
+-- As pg_dump does: function bodies may name tables, views or functions defined further
+-- down this file, so they are not validated at create time.
+set check_function_bodies = false;
 
 -- ======================================================================
 -- Extensions
@@ -33,6 +36,22 @@ create extension if not exists postgis;
 create extension if not exists supabase_vault;
 
 create extension if not exists "uuid-ossp";
+
+-- ======================================================================
+-- Functions used by column defaults (before the tables that call them)
+-- ======================================================================
+
+CREATE OR REPLACE FUNCTION public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[])
+ RETURNS tsvector
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$
+  select setweight(to_tsvector('english'::regconfig, coalesce(p_name, '')), 'A')
+      || setweight(to_tsvector('english'::regconfig,
+           coalesce(p_subtitle, '') || ' ' || coalesce(array_to_string(p_sports, ' '), '')), 'B')
+      || setweight(to_tsvector('english'::regconfig, coalesce(p_description, '')), 'C');
+$function$;
 
 -- ======================================================================
 -- Tables
@@ -1202,6 +1221,71 @@ CREATE INDEX IF NOT EXISTS venue_photos_venue_created_idx ON public.venue_photos
 CREATE INDEX IF NOT EXISTS venue_reviews_user_id_idx ON public.venue_reviews USING btree (user_id);
 
 CREATE INDEX IF NOT EXISTS venue_reviews_venue_created_idx ON public.venue_reviews USING btree (venue_id, created_at DESC);
+
+-- ======================================================================
+-- Views
+-- ======================================================================
+
+create or replace view public.shop_variant_availability with (security_invoker=true) as
+ SELECT v.id AS variant_id,
+    v.product_id,
+    v.colorway_id,
+    GREATEST(0, v.stock - COALESCE(r.reserved, 0)) AS available
+   FROM shop_variants v
+     LEFT JOIN ( SELECT oi.variant_id,
+            sum(oi.quantity)::integer AS reserved
+           FROM shop_order_items oi
+             JOIN shop_orders o ON o.id = oi.order_id
+          WHERE o.status = 'pending'::text AND o.expires_at > now()
+          GROUP BY oi.variant_id) r ON r.variant_id = v.id;
+
+create or replace view public.shop_product_cards with (security_invoker=true) as
+ SELECT p.id,
+    p.slug,
+    p.name,
+    p.subtitle,
+    p.brand_id,
+    b.name AS brand_name,
+    p.category_id,
+    c.parent_id AS category_parent_id,
+    p.gender,
+    p.sports,
+    agg.price_cents,
+    agg.sale_price_cents,
+    agg.effective_min_cents,
+    COALESCE(agg.in_stock, false) AS in_stock,
+    COALESCE(agg.colorway_count, 0) AS colorway_count,
+    img.path AS image_path,
+    img.alt AS image_alt,
+    COALESCE(sw.swatches, '[]'::jsonb) AS swatches,
+    p.is_featured,
+    p.created_at
+   FROM shop_products p
+     JOIN shop_categories c ON c.id = p.category_id
+     JOIN shop_brands b ON b.id = p.brand_id
+     CROSS JOIN LATERAL ( SELECT min(v.price_cents) AS price_cents,
+            min(v.sale_price_cents) AS sale_price_cents,
+            min(COALESCE(v.sale_price_cents, v.price_cents)) AS effective_min_cents,
+            bool_or(a.available > 0) AS in_stock,
+            count(DISTINCT v.colorway_id)::integer AS colorway_count
+           FROM shop_variants v
+             JOIN shop_variant_availability a ON a.variant_id = v.id
+          WHERE v.product_id = p.id) agg
+     LEFT JOIN LATERAL ( SELECT i.path,
+            i.alt
+           FROM shop_images i
+             LEFT JOIN shop_colorways cw ON cw.id = i.colorway_id
+          WHERE i.product_id = p.id
+          ORDER BY (COALESCE(cw.sort::integer, 0)), (i.colorway_id IS NULL), i.sort
+         LIMIT 1) img ON true
+     LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('name', cw.name, 'hex', cw.swatch_hex, 'image', ( SELECT i.path
+                   FROM shop_images i
+                  WHERE i.colorway_id = cw.id
+                  ORDER BY i.sort
+                 LIMIT 1)) ORDER BY cw.sort) AS swatches
+           FROM shop_colorways cw
+          WHERE cw.product_id = p.id) sw ON true
+  WHERE p.is_published AND agg.price_cents IS NOT NULL;
 
 -- ======================================================================
 -- Functions
@@ -5446,18 +5530,6 @@ begin
                 updated_at = now();
 end $function$;
 
-CREATE OR REPLACE FUNCTION public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[])
- RETURNS tsvector
- LANGUAGE sql
- IMMUTABLE PARALLEL SAFE
- SET search_path TO ''
-AS $function$
-  select setweight(to_tsvector('english'::regconfig, coalesce(p_name, '')), 'A')
-      || setweight(to_tsvector('english'::regconfig,
-           coalesce(p_subtitle, '') || ' ' || coalesce(array_to_string(p_sports, ' '), '')), 'B')
-      || setweight(to_tsvector('english'::regconfig, coalesce(p_description, '')), 'C');
-$function$;
-
 CREATE OR REPLACE FUNCTION public.shop_release_order(p_order_id uuid)
  RETURNS void
  LANGUAGE sql
@@ -6699,7 +6771,7 @@ comment on function public.get_unified_feed(p_lat double precision, p_lng double
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded. Projection is deliberately the nine columns the map draws with — the venue card reads the rest one row at a time through fetchVenueById. Do not widen it: every column here is multiplied by up to 1000 pins on every map load.';
 
 -- ======================================================================
--- Privileges — tables
+-- Privileges — tables and views
 -- ======================================================================
 
 revoke all on table public.app_flags from public, anon, authenticated, service_role;
@@ -6996,6 +7068,10 @@ grant select on table public.shop_orders to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_orders to service_role;
 
+revoke all on table public.shop_product_cards from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_product_cards to service_role;
+
 revoke all on table public.shop_products from public, anon, authenticated, service_role;
 
 grant select on table public.shop_products to anon;
@@ -7003,6 +7079,10 @@ grant select on table public.shop_products to anon;
 grant select on table public.shop_products to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_products to service_role;
+
+revoke all on table public.shop_variant_availability from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_variant_availability to service_role;
 
 revoke all on table public.shop_variants from public, anon, authenticated, service_role;
 

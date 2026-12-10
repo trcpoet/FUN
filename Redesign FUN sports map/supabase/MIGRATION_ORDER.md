@@ -644,6 +644,14 @@ is done.
   "basketbal" → ball, shoe, then the rest of the basketball gear; "runing shoe" → both
   running shoes; "hat" → nothing.
 
+- **`20261210120000_shop_card_swatch_images.sql` — ✅ APPLIED 2026-12-10.**
+  `shop_product_cards.swatches` gains each colorway's first image (`[{name, hex, image}]`)
+  so a grid card's color dots can switch its picture. Same columns and types, so
+  `create or replace view` left every dependent function alone. Rehearsed in a
+  rolled-back transaction (57/57 swatches carry an image, search unchanged, the view still
+  hidden from anon), then confirmed over `/rest/v1` as a guest. The images are the
+  illustrated `art:` paths the seed now writes until product photos exist.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

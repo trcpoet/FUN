@@ -177,7 +177,7 @@ export function markPaidArgs(facts: PaidSessionFacts, orderId: string): Record<s
 
 /** Public URL of a product photo in the `shop` bucket, for Stripe's line items. */
 export function publicImageUrl(supabaseUrl: string, path: string | null): string | null {
-  if (!path) return null;
+  if (!path || path.startsWith("art:")) return null; // illustrated art has no URL Stripe could fetch
   if (/^https:\/\//i.test(path)) return path;
   const clean = path.split("/").map(encodeURIComponent).join("/");
   return `${supabaseUrl.replace(/\/+$/, "")}/storage/v1/object/public/shop/${clean}`;
