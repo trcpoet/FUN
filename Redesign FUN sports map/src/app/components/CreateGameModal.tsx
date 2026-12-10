@@ -66,6 +66,7 @@ import { useIsNarrowViewport } from "../../hooks/useIsNarrowViewport";
 import { GameEventCard } from "./cards/GameEventCard";
 import { PosterImage } from "./cards/PosterImage";
 import { TogglePill } from "./cards/Pill";
+import { NOTE_LIFETIME_HOURS } from "../../lib/noteLifetime";
 
 const MIN_SPOTS = 2;
 const MAX_SPOTS = 20;
@@ -881,7 +882,11 @@ export function CreateGameModal({
 
         {createKind === "note" ? (
           <>
-            <FormSection icon={AlignLeft} title="Note" hint="Nearby players see it in their feed and can reply.">
+            <FormSection
+              icon={AlignLeft}
+              title="Note"
+              hint={`Nearby players see it in their feed and can reply. It disappears after ${NOTE_LIFETIME_HOURS} hours.`}
+            >
               <Textarea
                 value={noteBody}
                 onChange={(e) => setNoteBody(e.target.value)}

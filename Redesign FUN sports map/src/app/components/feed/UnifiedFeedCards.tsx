@@ -36,6 +36,7 @@ import { GameActionBar } from "../game/GameActionBar";
 import { SpotsBar } from "../game/SpotsBar";
 import { gameViewerRole } from "../../lib/gameViewerRole";
 import { useSharedNow } from "../../../hooks/useSharedNow";
+import { NoteTimeLeft } from "../NoteTimeLeft";
 import { noteVisibilityLabel } from "../../lib/noteVisibility";
 import { LikeButton } from "./LikeButton";
 import { NoteCommentLikeButton } from "./NoteCommentLikeButton";
@@ -136,7 +137,10 @@ export function NoteFeedCard(props: {
         topLeft={<PosterChip>Map note</PosterChip>}
         topRight={<PosterChip>{noteVisibilityLabel(item.visibility)}</PosterChip>}
       />
-      <MetaLine icon={MapPin}>Pinned {relTime(item.created_at)}</MetaLine>
+      <MetaLine icon={MapPin}>
+        Pinned {relTime(item.created_at)}
+        <NoteTimeLeft createdAt={item.created_at} separator="inline" />
+      </MetaLine>
       <p className="whitespace-pre-wrap break-words font-display text-lg font-semibold leading-snug text-white">
         {item.body}
       </p>

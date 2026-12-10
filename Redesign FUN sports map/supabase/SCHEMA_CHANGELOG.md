@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-10 — Map notes disappear after 72 hours
+
+`20261210140000_map_notes_expire_after_72h.sql`.
+
+Posts, comments and reviews last; a map note is about a spot right now, so it now goes 72
+hours after it is posted — from the map, venue panels, the feed, the note inbox and unread
+badges, for guests, members and its author. The rule is `map_note_lifetime()`; replies and
+likes on an expired note are refused. Rows are hidden, not deleted. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-10 — Players suggest venue fixes
 
 `20261210110000_venue_edit_suggestions.sql`.

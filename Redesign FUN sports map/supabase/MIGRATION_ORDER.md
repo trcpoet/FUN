@@ -713,6 +713,28 @@ is done.
   `venue_overrides` (empty) and the map, and gets `42501` on `venue_edit_suggestions`,
   `suggest_venue_edit` and `get_venue_suggestions`.
 
+- **`20261210140000_map_notes_expire_after_72h.sql` — ✅ APPLIED 2026-12-10.**
+  Map notes disappear 72 hours after they are posted (posts, comments and reviews still
+  last). The window is one function, `map_note_lifetime()` (`interval '72 hours'`, granted
+  to anon/authenticated/service_role), mirrored by `NOTE_LIFETIME_HOURS` in
+  `src/lib/noteLifetime.ts`. Checked by: the `map_notes` "read visible" policy (direct
+  reads and the invoker functions — `get_unified_feed`, `get_live_nearby`, the comment and
+  like policies' `exists`); explicitly by `get_notes_nearby` and `get_note_by_id`, because
+  the guest wrappers call them as their owner; and by the SECURITY DEFINER
+  `get_my_note_inbox`, `get_my_unread_counts` and `map_note_visible_to` (so
+  `add_note_comment` answers `note_not_found`). The like insert policy now also needs a
+  note the member can see. Expired notes are hidden, not deleted — rows, comments and likes
+  stay. Same signatures and return shapes, so grants carry over.
+
+  Rehearsed on production in a rolled-back transaction (20/20 probes): with one 1-hour-old
+  and one 80-hour-old note, guests and members see only the fresh one on the map, by id, in
+  the feed and live lists; the author's table read, inbox and unread badges drop the old
+  one; its comments are hidden, a reply is refused (`note_not_found`) and a like is refused
+  by RLS, while both work on the fresh note; the rows are still in the table. Production
+  then held 1 note, older than 72 hours. After applying: every object and grant checked,
+  the ledger records it, that note is hidden (1 total, 0 live), and over `/rest/v1` a guest
+  still gets 200 from `get_guest_notes_nearby` and 42501 from `get_notes_nearby`.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-10T17:11:54.263Z
+-- Generated: 2026-12-10T17:59:07.199Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -3219,6 +3219,8 @@ AS $function$
     join mine on mine.id = n.id
     left join counts c on c.note_id = n.id
     left join last_c lc on lc.note_id = n.id
+   -- A note's thread goes when the note does.
+   where n.created_at > now() - public.map_note_lifetime()
    order by greatest(
               coalesce(lc.created_at, 'epoch'::timestamptz),
               coalesce(n.created_at,  'epoch'::timestamptz)
@@ -3356,10 +3358,17 @@ AS $function$
   dms as (
     select tm.thread_id as tid from public.dm_thread_members tm, me where tm.user_id = me.uid
   ),
+  -- Threads on notes that are still up: an expired note's thread can't be opened,
+  -- so it mustn't keep a badge lit.
   notes as (
-    select n.id as tid from public.map_notes n, me where n.created_by = me.uid
-    union
-    select c.note_id from public.map_note_comments c, me where c.user_id = me.uid
+    select x.tid
+      from (
+        select n.id as tid from public.map_notes n, me where n.created_by = me.uid
+        union
+        select c.note_id from public.map_note_comments c, me where c.user_id = me.uid
+      ) x
+      join public.map_notes n on n.id = x.tid
+     where n.created_at > now() - public.map_note_lifetime()
   )
   select 'game'::text, g.tid, x.n::int, x.n >= 100
   from games g, me
@@ -3464,7 +3473,9 @@ AS $function$
          and ml.user_id = (select auth.uid())
     ) as liked_by_me
   from public.map_notes n
-  where n.id = p_note_id;
+  where n.id = p_note_id
+    -- Explicit as well as in RLS: get_guest_note_by_id calls this as its owner.
+    and n.created_at > now() - public.map_note_lifetime();
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_note_comments(p_note_id uuid)
@@ -3573,6 +3584,8 @@ AS $function$
     n.lat between (select qlat - dlat from box) and (select qlat + dlat from box)
     and n.lng between (select qlng - dlng from box) and (select qlng + dlng from box)
     and public.haversine_km((select qlat from box), (select qlng from box), n.lat, n.lng) <= (select rkm from box)
+    -- Explicit as well as in RLS: get_guest_notes_nearby calls this as its owner.
+    and n.created_at > now() - public.map_note_lifetime()
   order by n.created_at desc
   limit greatest(1, least(200, coalesce(p_limit, 50)));
 $function$;
@@ -4905,6 +4918,13 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.map_note_lifetime()
+ RETURNS interval
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$ select interval '72 hours' $function$;
+
 CREATE OR REPLACE FUNCTION public.map_note_visible_to(p_note_id uuid, p_viewer uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -4914,6 +4934,7 @@ AS $function$
   select exists (
     select 1 from public.map_notes n
     where n.id = p_note_id
+      and n.created_at > now() - public.map_note_lifetime()
       and (
         n.visibility = 'public'
         or (p_viewer is not null and n.created_by = p_viewer)
@@ -7013,7 +7034,9 @@ create policy "map_note_comments: read if can see note" on public.map_note_comme
 
 create policy "map_note_likes: delete own" on public.map_note_likes as PERMISSIVE for DELETE to authenticated using ((( SELECT auth.uid() AS uid) = user_id));
 
-create policy "map_note_likes: insert own" on public.map_note_likes as PERMISSIVE for INSERT to authenticated with check ((( SELECT auth.uid() AS uid) = user_id));
+create policy "map_note_likes: insert own if can see note" on public.map_note_likes as PERMISSIVE for INSERT to authenticated with check (((( SELECT auth.uid() AS uid) = user_id) AND (EXISTS ( SELECT 1
+   FROM map_notes n
+  WHERE (n.id = map_note_likes.note_id)))));
 
 create policy "map_note_likes: read" on public.map_note_likes as PERMISSIVE for SELECT to authenticated using ((EXISTS ( SELECT 1
    FROM map_notes n
@@ -7023,11 +7046,11 @@ create policy "map_notes: delete own" on public.map_notes as PERMISSIVE for DELE
 
 create policy "map_notes: insert own" on public.map_notes as PERMISSIVE for INSERT to authenticated with check ((( SELECT auth.uid() AS uid) = created_by));
 
-create policy "map_notes: read visible" on public.map_notes as PERMISSIVE for SELECT to authenticated using (((visibility = 'public'::text) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND (created_by = ( SELECT auth.uid() AS uid))) OR ((visibility = 'friends'::text) AND (( SELECT auth.uid() AS uid) IS NOT NULL) AND ((EXISTS ( SELECT 1
+create policy "map_notes: read visible" on public.map_notes as PERMISSIVE for SELECT to authenticated using (((created_at > (now() - map_note_lifetime())) AND ((visibility = 'public'::text) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND (created_by = ( SELECT auth.uid() AS uid))) OR ((visibility = 'friends'::text) AND (( SELECT auth.uid() AS uid) IS NOT NULL) AND ((EXISTS ( SELECT 1
    FROM user_follows
   WHERE ((user_follows.follower_id = ( SELECT auth.uid() AS uid)) AND (user_follows.followed_id = map_notes.created_by)))) OR (EXISTS ( SELECT 1
    FROM user_follows
-  WHERE ((user_follows.follower_id = map_notes.created_by) AND (user_follows.followed_id = ( SELECT auth.uid() AS uid)))))))));
+  WHERE ((user_follows.follower_id = map_notes.created_by) AND (user_follows.followed_id = ( SELECT auth.uid() AS uid))))))))));
 
 create policy "map_notes: update own" on public.map_notes as PERMISSIVE for UPDATE to authenticated using ((( SELECT auth.uid() AS uid) = created_by)) with check ((( SELECT auth.uid() AS uid) = created_by));
 
@@ -7228,6 +7251,8 @@ comment on function public.get_suggested_games(p_lat double precision, p_lng dou
 comment on function public.get_unified_feed(p_lat double precision, p_lng double precision, p_map_radius_km double precision, p_limit integer) is 'One feed of notes, games and statuses near a point, newest first. The `game` jsonb column carries everything a joinable game card renders (schedule, status, spots, venue, whether you are already in); notes and statuses leave it null. Games respect the same gender and TTL rules as the map.';
 
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded, name and sport preferring a value members agreed on (venue_overrides). Projection is deliberately the nine columns the map draws with — do not widen it.';
+
+comment on function public.map_note_lifetime() is 'How long a map note stays visible after it is posted. Mirrored in src/lib/noteLifetime.ts.';
 
 comment on function public.shop_merge_wishlist(p_ids uuid[]) is 'Fold a guest''s on-device saves (newest first, at most 100) into the caller''s wishlist at sign-in. Returns rows added.';
 
@@ -8378,6 +8403,14 @@ grant execute on function public.maintain_profile_endorsement_stats() to authent
 grant execute on function public.maintain_profile_endorsement_stats() to public;
 
 grant execute on function public.maintain_profile_endorsement_stats() to service_role;
+
+revoke all on function public.map_note_lifetime() from public, anon, authenticated, service_role;
+
+grant execute on function public.map_note_lifetime() to anon;
+
+grant execute on function public.map_note_lifetime() to authenticated;
+
+grant execute on function public.map_note_lifetime() to service_role;
 
 revoke all on function public.map_note_visible_to(p_note_id uuid, p_viewer uuid) from public, anon, authenticated, service_role;
 
