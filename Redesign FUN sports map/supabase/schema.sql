@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-10T04:47:24.521Z
+-- Generated: 2026-12-10T09:40:01.102Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -3805,6 +3805,26 @@ AS $function$
   limit 25;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_shop_cards(p_ids uuid[])
+ RETURNS TABLE(id uuid, slug text, name text, subtitle text, brand_name text, category_id text, gender text, sports text[], price_cents integer, sale_price_cents integer, effective_min_cents integer, in_stock boolean, colorway_count integer, image_path text, image_alt text, swatches jsonb, is_featured boolean, created_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with wanted as (
+    select w.id, min(w.ord) as ord
+      from unnest((coalesce(p_ids, '{}'::uuid[]))[1:100]) with ordinality as w (id, ord)
+     where w.id is not null
+     group by w.id
+  )
+  select c.id, c.slug, c.name, c.subtitle, c.brand_name, c.category_id, c.gender, c.sports,
+         c.price_cents, c.sale_price_cents, c.effective_min_cents, c.in_stock, c.colorway_count,
+         c.image_path, c.image_alt, c.swatches, c.is_featured, c.created_at
+    from wanted
+    join public.shop_product_cards c on c.id = wanted.id
+   order by wanted.ord;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_shop_facets(p_category text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE sql
@@ -5530,6 +5550,31 @@ begin
                 updated_at = now();
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.shop_merge_wishlist(p_ids uuid[])
+ RETURNS integer
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := (select auth.uid());
+  v_n   int;
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+
+  -- Oldest first, each row a moment later than the last, so the newest device save is
+  -- also the newest in the account (get_my_wishlist lists by created_at desc).
+  -- RLS on shop_products hides unpublished rows from the caller.
+  insert into public.shop_wishlist (user_id, product_id, created_at)
+  select v_uid, p.id, clock_timestamp()
+    from unnest((coalesce(p_ids, '{}'::uuid[]))[1:100]) with ordinality as w (id, ord)
+    join public.shop_products p on p.id = w.id
+   order by w.ord desc
+  on conflict do nothing;
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.shop_release_order(p_order_id uuid)
  RETURNS void
  LANGUAGE sql
@@ -6764,11 +6809,15 @@ comment on function public.get_games_nearby(lat double precision, lng double pre
 
 comment on function public.get_my_game_inbox() is 'Every game you hold a participant row for, newest activity first, regardless of date — the one surface that does not filter by time, so it returns the full lifecycle (status, ends_at, ended_at, live_started_at) and lets the client decide what is over. Rows you archived come back only when a newer message arrives.';
 
+comment on function public.get_shop_cards(p_ids uuid[]) is 'Grid cards for up to 100 product ids, in the order given (a guest''s on-device saves). Catalog data only.';
+
 comment on function public.get_suggested_games(p_lat double precision, p_lng double precision, p_radius_km double precision, p_limit integer) is 'Games near a point, ranked for the caller: sport match 40%, time-to-start 25%, distance 20%, spots left 10%, host reputation 5%. Carries the host denormalised. Returns nothing for a guest — suggestions are personal.';
 
 comment on function public.get_unified_feed(p_lat double precision, p_lng double precision, p_map_radius_km double precision, p_limit integer) is 'One feed of notes, games and statuses near a point, newest first. The `game` jsonb column carries everything a joinable game card renders (schedule, status, spots, venue, whether you are already in); notes and statuses leave it null. Games respect the same gender and TTL rules as the map.';
 
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded. Projection is deliberately the nine columns the map draws with — the venue card reads the rest one row at a time through fetchVenueById. Do not widen it: every column here is multiplied by up to 1000 pins on every map load.';
+
+comment on function public.shop_merge_wishlist(p_ids uuid[]) is 'Fold a guest''s on-device saves (newest first, at most 100) into the caller''s wishlist at sign-in. Returns rows added.';
 
 -- ======================================================================
 -- Privileges — tables and views
@@ -7732,6 +7781,14 @@ grant execute on function public.get_shared_completed_games(p_other uuid) to aut
 
 grant execute on function public.get_shared_completed_games(p_other uuid) to service_role;
 
+revoke all on function public.get_shop_cards(p_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to anon;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to authenticated;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to service_role;
+
 revoke all on function public.get_shop_facets(p_category text) from public, anon, authenticated, service_role;
 
 grant execute on function public.get_shop_facets(p_category text) to anon;
@@ -7989,6 +8046,12 @@ revoke all on function public.shop_merge_cart(p_items jsonb) from public, anon, 
 grant execute on function public.shop_merge_cart(p_items jsonb) to authenticated;
 
 grant execute on function public.shop_merge_cart(p_items jsonb) to service_role;
+
+revoke all on function public.shop_merge_wishlist(p_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_merge_wishlist(p_ids uuid[]) to authenticated;
+
+grant execute on function public.shop_merge_wishlist(p_ids uuid[]) to service_role;
 
 revoke all on function public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[]) from public, anon, authenticated, service_role;
 

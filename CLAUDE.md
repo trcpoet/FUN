@@ -134,7 +134,9 @@ functions, grants). Regenerate it after applying anything:
 6. **Shop**: `/shop` pages read the catalog through `shop_*` / `get_shop_*` RPCs (same for guests and
    members — the catalog names no one). The bag is local-first (`src/lib/shop/cartStore.ts`): a
    guest's lives in localStorage, a member's is mirrored to `shop_cart_items` and merged in at
-   sign-in. Checkout is `POST /api/shop-checkout` → `shop_create_pending_order` (service role:
+   sign-in. Saved items work the same way (`src/lib/shop/savedStore.ts` → `shop_merge_wishlist`).
+   Quick add and the mini bag are app-wide sheets (`overlayStore.ts`, rendered from `main.tsx`).
+   Checkout is `POST /api/shop-checkout` → `shop_create_pending_order` (service role:
    prices lines from the DB, reserves stock, adults only) → Stripe Checkout → back to
    `/shop/orders/:id`, confirmed by `/api/shop-checkout-confirm` and by `/api/stripe-webhook`
    (both call the idempotent `shop_mark_order_paid`)
@@ -147,9 +149,14 @@ never **who**. The map, venue cards, public Co-ed games and public notes are all
 that writes, names a person, or opens a member surface (feed, messenger, profiles) asks for an
 account at the moment it is tapped, and returns the person to what they tapped.
 
-- Enforced in SQL, not in JSX: guests may execute only the `get_guest_*` functions, which project
-  no `created_by`/`user_id`. Every identity-bearing table is `to authenticated`.
+- Enforced in SQL, not in JSX: guests may execute only the `get_guest_*` functions and the shop's
+  catalog reads (`shop_search_products`, `get_shop_*`), which project no `created_by`/`user_id`.
+  Every identity-bearing table is `to authenticated`.
   See `supabase/migrations/20260922130000_*` and `..._20260922140000_*`.
+- The shop is the one place a guest keeps something: their bag and saved items stay on the device
+  (localStorage) and are folded into the account at sign-in (`shop_merge_cart`,
+  `shop_merge_wishlist`). Nothing a guest does writes to the database; checkout and orders ask
+  for an account.
 - Client reads pick their function by session in one place — `src/lib/guestRpc.ts`. A component
   that needs to know asks `currentUserId == null`, never the network.
 - Gating copy and the "back where I was" links live in `src/lib/guestAccess.ts`; the sheet is

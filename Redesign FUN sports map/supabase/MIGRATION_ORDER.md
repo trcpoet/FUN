@@ -644,6 +644,14 @@ is done.
   "basketbal" → ball, shoe, then the rest of the basketball gear; "runing shoe" → both
   running shoes; "hat" → nothing.
 
+- **`20261210130000_shop_guest_saves.sql` — ✅ APPLIED 2026-12-10.**
+  Guests save shop products on their device; `get_shop_cards(uuid[])` (anon + authenticated)
+  renders those saves, `shop_merge_wishlist(uuid[])` (authenticated only) folds them into the
+  account at sign-in. Rehearsed in a rolled-back transaction, 13/13 probes: order kept,
+  duplicates / unknown / unpublished / past-100 ids dropped, anon refused the merge (42501),
+  a member's merge adds 2 of 4 and then 0, newest device save listed first, no other user's
+  rows touched. Then checked over `/rest/v1` as a guest: cards come back, merge is refused.
+
 - **`20261210120000_shop_card_swatch_images.sql` — ✅ APPLIED 2026-12-10.**
   `shop_product_cards.swatches` gains each colorway's first image (`[{name, hex, image}]`)
   so a grid card's color dots can switch its picture. Same columns and types, so

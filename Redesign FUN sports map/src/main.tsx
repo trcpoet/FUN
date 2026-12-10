@@ -18,6 +18,7 @@ import { reportError, startErrorReporting } from "./lib/errorReporting";
 import { isChunkLoadError, recoverFromStaleChunk } from "./lib/staleChunk";
 import { pruneStoredCache } from "./lib/requestCache";
 import { useBindShopCart } from "./hooks/useShopCart";
+import { useBindShopSaved } from "./hooks/useShopSaved";
 import { getShopOverlays, subscribeShopOverlays } from "./lib/shop/overlayStore";
 
 const sentryDsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
@@ -57,12 +58,14 @@ function RouteFallback() {
 }
 
 /**
- * Keeps the shop bag pointed at whoever is signed in, wherever they sign in: a
- * guest's bag is folded into their account the moment the session appears.
+ * Keeps the shop bag and saved items pointed at whoever is signed in, wherever they
+ * sign in: a guest's bag and saves are folded into their account the moment the
+ * session appears.
  */
 function ShopCartBinder() {
   const { user, loading } = useAuth();
   useBindShopCart(user?.id ?? null, loading);
+  useBindShopSaved(user?.id ?? null, loading);
   return null;
 }
 
@@ -292,23 +295,13 @@ root.render(
               }
             />
             <Route path="/g/:token" element={<RedeemInvite />} />
-            {/* The shop: guests browse and fill a bag; saved items and orders are for members. */}
+            {/* The shop: guests browse, fill a bag and save on the device; orders are for members. */}
             <Route path="/shop" element={<ShopHome />} />
             <Route path="/shop/browse" element={<ShopBrowse />} />
             <Route path="/shop/p/:slug" element={<ShopProduct />} />
             {ArtContactSheet ? <Route path="/shop/_art" element={<ArtContactSheet />} /> : null}
             <Route path="/shop/cart" element={<ShopCart />} />
-            <Route
-              path="/shop/saved"
-              element={
-                <RequireMember
-                  title="Saved gear is for players"
-                  body="Save anything in the shop and it follows you to every device you sign in on. The shop stays open to everyone."
-                >
-                  <ShopSaved />
-                </RequireMember>
-              }
-            />
+            <Route path="/shop/saved" element={<ShopSaved />} />
             <Route
               path="/shop/orders"
               element={

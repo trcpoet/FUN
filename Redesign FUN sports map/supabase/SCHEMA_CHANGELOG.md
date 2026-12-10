@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-10 — Guests can save shop products
+
+`20261210130000_shop_guest_saves.sql`.
+
+The heart no longer asks a guest for an account. Their saves stay on the device, like the
+bag, and are shown through `get_shop_cards(uuid[])` — catalog cards only, open to guests. At
+sign-in `shop_merge_wishlist(uuid[])` adds them to `shop_wishlist` for the member (RLS: their
+own rows only), newest first. Guests still write nothing to the database.
+
 ## 2026-12-10 — Shop cards know each color's picture
 
 `20261210120000_shop_card_swatch_images.sql`.

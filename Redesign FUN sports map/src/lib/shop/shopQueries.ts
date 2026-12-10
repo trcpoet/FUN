@@ -13,6 +13,7 @@ import {
   fetchMyOrders,
   fetchMyWishlist,
   fetchMyWishlistIds,
+  fetchShopCards,
   fetchShopFacets,
   fetchShopHome,
   fetchShopProduct,
@@ -59,6 +60,11 @@ export const shopQueries = {
     const ids = [...variantIds].sort();
     return { key: `shop:lines:${ids.join(",")}`, fetch: () => orThrow(fetchShopVariantLines(ids)) };
   },
+  /** Cards for a guest's device saves. Catalog data; the ids are the guest's own, never sent anywhere else. */
+  savedCards: (productIds: string[]) => ({
+    key: `shop:cards:${productIds.join(",")}`,
+    fetch: () => orThrow(fetchShopCards(productIds)),
+  }),
   wishlist: (userId: string) => ({
     key: `${SHOP_ME_PREFIX}${userId}:wishlist`,
     fetch: () => orThrow(fetchMyWishlist()),
