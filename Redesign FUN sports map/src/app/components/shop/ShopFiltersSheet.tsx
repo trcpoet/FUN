@@ -58,10 +58,164 @@ function Chip({
 }
 
 /**
- * Every filter, applied as it is tapped (the grid behind updates live). Options come
+ * Every filter section, applied as it is tapped (the grid updates live). Options come
  * from `get_shop_facets` for the current category, with how many products each
- * would show; sizes are only those the category actually sells.
+ * would show; sizes are only those the category actually sells. Rendered in the
+ * filter sheet on narrower screens and as the browse page's sidebar on wide ones.
  */
+export function ShopFilterPanel({
+  filters,
+  onChange,
+  facets,
+  dense = false,
+}: {
+  filters: ShopFilters;
+  onChange: (next: ShopFilters) => void;
+  facets: ShopFacets | undefined;
+  /** The sidebar: a narrower column. */
+  dense?: boolean;
+}) {
+  const topCategories = facets?.categories.filter((c) => c.parent_id == null && c.count > 0) ?? [];
+  const parentOfSelected = facets?.categories.find((c) => c.id === filters.category)?.parent_id ?? filters.category;
+  const subCategories =
+    facets?.categories.filter((c) => c.parent_id != null && c.parent_id === parentOfSelected && c.count > 0) ?? [];
+
+  return (
+    <>
+      <Section title="Department">
+        <div className="flex flex-wrap gap-2">
+          <Chip pressed={!filters.category} onClick={() => onChange(withCategory(filters, null))}>
+            All
+          </Chip>
+          {topCategories.map((c) => (
+            <Chip
+              key={c.id}
+              pressed={filters.category === c.id || parentOfSelected === c.id}
+              onClick={() => onChange(withCategory(filters, c.id))}
+              label={`${c.name}, ${c.count} products`}
+            >
+              {c.name} <span className="text-xs text-slate-400">{c.count}</span>
+            </Chip>
+          ))}
+        </div>
+        {subCategories.length > 0 ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {subCategories.map((c) => (
+              <Chip
+                key={c.id}
+                pressed={filters.category === c.id}
+                onClick={() => onChange(withCategory(filters, filters.category === c.id ? (c.parent_id ?? null) : c.id))}
+                label={`${c.name}, ${c.count} products`}
+              >
+                {c.name} <span className="text-xs text-slate-400">{c.count}</span>
+              </Chip>
+            ))}
+          </div>
+        ) : null}
+      </Section>
+
+      {facets && facets.sports.length > 0 ? (
+        <Section title="Sport">
+          <div className="flex flex-wrap gap-2">
+            {facets.sports.map((s) => (
+              <Chip
+                key={s.id}
+                pressed={filters.sport === s.id}
+                onClick={() => onChange({ ...filters, sport: filters.sport === s.id ? null : s.id })}
+                label={`${s.id}, ${s.count} products`}
+              >
+                <span aria-hidden>{sportEmoji(s.id)}</span> {s.id}
+              </Chip>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      <Section title="Gender">
+        <div className="flex flex-wrap gap-2">
+          {SHOP_GENDERS.filter((g) => !facets || facets.genders.some((x) => x.id === g) || filters.genders.includes(g)).map((g) => (
+            <Chip key={g} pressed={filters.genders.includes(g)} onClick={() => onChange(toggleFilterValue(filters, "genders", g))}>
+              {GENDER_LABEL[g]}
+            </Chip>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-slate-400">Unisex gear shows under Men and Women too.</p>
+      </Section>
+
+      {facets && facets.colors.length > 0 ? (
+        <Section title="Color">
+          <div className={cn("grid grid-cols-4 gap-2", !dense && "sm:grid-cols-5")}>
+            {facets.colors.map((c) => {
+              const pressed = filters.colors.includes(c.id as ColorFamily);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={pressed}
+                  aria-label={`${c.id}, ${c.count} products`}
+                  onClick={() => onChange(toggleFilterValue(filters, "colors", c.id as ColorFamily))}
+                  className={cn(
+                    "flex min-h-11 flex-col items-center gap-1 rounded-2xl border p-2 text-[11px] capitalize transition",
+                    pressed ? "border-primary/60 bg-primary/10 text-white" : "border-transparent text-slate-300 hover:border-white/15",
+                    SHOP_FOCUS,
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className="relative flex size-7 items-center justify-center rounded-full border border-white/25"
+                    style={{ background: COLOR_FAMILY_HEX[c.id as ColorFamily] }}
+                  >
+                    {pressed ? <Check className="size-4 text-white mix-blend-difference" aria-hidden /> : null}
+                  </span>
+                  {c.id}
+                </button>
+              );
+            })}
+          </div>
+        </Section>
+      ) : null}
+
+      {facets && facets.sizes.length > 0 && filters.category ? (
+        <Section title="Size">
+          <div className="flex flex-wrap gap-2">
+            {facets.sizes.map((s) => (
+              <Chip key={s.id} pressed={filters.sizes.includes(s.id)} onClick={() => onChange(toggleFilterValue(filters, "sizes", s.id))}>
+                {s.id}
+              </Chip>
+            ))}
+          </div>
+        </Section>
+      ) : (
+        <Section title="Size">
+          <p className="text-xs text-slate-400">Pick a department to filter by size.</p>
+        </Section>
+      )}
+
+      <Section title="Price">
+        <div className="flex flex-wrap gap-2">
+          {PRICE_BANDS.map((b) => (
+            <Chip key={b.id} pressed={filters.price === b.id} onClick={() => onChange({ ...filters, price: filters.price === b.id ? null : b.id })}>
+              {b.label}
+            </Chip>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Availability">
+        <div className="flex flex-wrap gap-2">
+          <Chip pressed={filters.onSale} onClick={() => onChange({ ...filters, onSale: !filters.onSale })}>
+            On sale
+          </Chip>
+          <Chip pressed={filters.inStock} onClick={() => onChange({ ...filters, inStock: !filters.inStock })}>
+            In stock
+          </Chip>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+/** The filter panel in a sheet, with Clear all and a results button (below the wide layout). */
 export function ShopFiltersSheet({
   open,
   onOpenChange,
@@ -77,10 +231,6 @@ export function ShopFiltersSheet({
   facets: ShopFacets | undefined;
   total: number | null;
 }) {
-  const topCategories = facets?.categories.filter((c) => c.parent_id == null && c.count > 0) ?? [];
-  const parentOfSelected = facets?.categories.find((c) => c.id === filters.category)?.parent_id ?? filters.category;
-  const subCategories =
-    facets?.categories.filter((c) => c.parent_id != null && c.parent_id === parentOfSelected && c.count > 0) ?? [];
   const activeCount = activeFilterCount(filters);
 
   return (
@@ -98,135 +248,7 @@ export function ShopFiltersSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto px-5">
-          <Section title="Department">
-            <div className="flex flex-wrap gap-2">
-              <Chip pressed={!filters.category} onClick={() => onChange(withCategory(filters, null))}>
-                All
-              </Chip>
-              {topCategories.map((c) => (
-                <Chip
-                  key={c.id}
-                  pressed={filters.category === c.id || parentOfSelected === c.id}
-                  onClick={() => onChange(withCategory(filters, c.id))}
-                  label={`${c.name}, ${c.count} products`}
-                >
-                  {c.name} <span className="text-xs text-slate-400">{c.count}</span>
-                </Chip>
-              ))}
-            </div>
-            {subCategories.length > 0 ? (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {subCategories.map((c) => (
-                  <Chip
-                    key={c.id}
-                    pressed={filters.category === c.id}
-                    onClick={() => onChange(withCategory(filters, filters.category === c.id ? (c.parent_id ?? null) : c.id))}
-                    label={`${c.name}, ${c.count} products`}
-                  >
-                    {c.name} <span className="text-xs text-slate-400">{c.count}</span>
-                  </Chip>
-                ))}
-              </div>
-            ) : null}
-          </Section>
-
-          {facets && facets.sports.length > 0 ? (
-            <Section title="Sport">
-              <div className="flex flex-wrap gap-2">
-                {facets.sports.map((s) => (
-                  <Chip
-                    key={s.id}
-                    pressed={filters.sport === s.id}
-                    onClick={() => onChange({ ...filters, sport: filters.sport === s.id ? null : s.id })}
-                    label={`${s.id}, ${s.count} products`}
-                  >
-                    <span aria-hidden>{sportEmoji(s.id)}</span> {s.id}
-                  </Chip>
-                ))}
-              </div>
-            </Section>
-          ) : null}
-
-          <Section title="Gender">
-            <div className="flex flex-wrap gap-2">
-              {SHOP_GENDERS.filter((g) => !facets || facets.genders.some((x) => x.id === g) || filters.genders.includes(g)).map((g) => (
-                <Chip key={g} pressed={filters.genders.includes(g)} onClick={() => onChange(toggleFilterValue(filters, "genders", g))}>
-                  {GENDER_LABEL[g]}
-                </Chip>
-              ))}
-            </div>
-            <p className="mt-2 text-xs text-slate-400">Unisex gear shows under Men and Women too.</p>
-          </Section>
-
-          {facets && facets.colors.length > 0 ? (
-            <Section title="Color">
-              <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">
-                {facets.colors.map((c) => {
-                  const pressed = filters.colors.includes(c.id as ColorFamily);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      aria-pressed={pressed}
-                      aria-label={`${c.id}, ${c.count} products`}
-                      onClick={() => onChange(toggleFilterValue(filters, "colors", c.id as ColorFamily))}
-                      className={cn(
-                        "flex min-h-11 flex-col items-center gap-1 rounded-2xl border p-2 text-[11px] capitalize transition",
-                        pressed ? "border-primary/60 bg-primary/10 text-white" : "border-transparent text-slate-300 hover:border-white/15",
-                        SHOP_FOCUS,
-                      )}
-                    >
-                      <span
-                        aria-hidden
-                        className="relative flex size-7 items-center justify-center rounded-full border border-white/25"
-                        style={{ background: COLOR_FAMILY_HEX[c.id as ColorFamily] }}
-                      >
-                        {pressed ? <Check className="size-4 text-white mix-blend-difference" aria-hidden /> : null}
-                      </span>
-                      {c.id}
-                    </button>
-                  );
-                })}
-              </div>
-            </Section>
-          ) : null}
-
-          {facets && facets.sizes.length > 0 && filters.category ? (
-            <Section title="Size">
-              <div className="flex flex-wrap gap-2">
-                {facets.sizes.map((s) => (
-                  <Chip key={s.id} pressed={filters.sizes.includes(s.id)} onClick={() => onChange(toggleFilterValue(filters, "sizes", s.id))}>
-                    {s.id}
-                  </Chip>
-                ))}
-              </div>
-            </Section>
-          ) : (
-            <Section title="Size">
-              <p className="text-xs text-slate-400">Pick a department to filter by size.</p>
-            </Section>
-          )}
-
-          <Section title="Price">
-            <div className="flex flex-wrap gap-2">
-              {PRICE_BANDS.map((b) => (
-                <Chip key={b.id} pressed={filters.price === b.id} onClick={() => onChange({ ...filters, price: filters.price === b.id ? null : b.id })}>
-                  {b.label}
-                </Chip>
-              ))}
-            </div>
-          </Section>
-
-          <Section title="Availability">
-            <div className="flex flex-wrap gap-2">
-              <Chip pressed={filters.onSale} onClick={() => onChange({ ...filters, onSale: !filters.onSale })}>
-                On sale
-              </Chip>
-              <Chip pressed={filters.inStock} onClick={() => onChange({ ...filters, inStock: !filters.inStock })}>
-                In stock
-              </Chip>
-            </div>
-          </Section>
+          <ShopFilterPanel filters={filters} onChange={onChange} facets={facets} />
         </div>
 
         <div className="flex items-center gap-3 border-t border-white/[0.06] px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">

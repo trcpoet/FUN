@@ -18,7 +18,7 @@ import {
   type ShopSort,
 } from "../../../lib/shop/filters";
 import { ProductGrid, ProductGridSkeleton } from "../../components/shop/ProductCard";
-import { ShopFiltersSheet } from "../../components/shop/ShopFiltersSheet";
+import { ShopFilterPanel, ShopFiltersSheet } from "../../components/shop/ShopFiltersSheet";
 import { SHOP_FOCUS, SHOP_PRIMARY_BUTTON, SHOP_SECONDARY_BUTTON, ShopNotice, ShopPage } from "../../components/shop/ShopChrome";
 import { cn } from "../../components/ui/utils";
 
@@ -27,9 +27,9 @@ const GENDER_LABEL: Record<string, string> = { men: "Men", women: "Women", unise
 /** One page of results; pages after the first render under it as "Load more" is pressed. */
 function ResultsPage({ filters, page }: { filters: ShopFilters; page: number }) {
   const q = useQuery(shopQueries.search(filters, page), SHOP_TTL_MS);
-  if (q.loading) return <ProductGridSkeleton count={4} />;
+  if (q.loading) return <ProductGridSkeleton count={4} beside />;
   if (q.error && !q.data) return <p className="py-4 text-center text-sm text-slate-400">Couldn&apos;t load more.</p>;
-  return <ProductGrid products={q.data?.items ?? []} priorityCount={0} />;
+  return <ProductGrid products={q.data?.items ?? []} priorityCount={0} beside />;
 }
 
 /**
@@ -92,7 +92,34 @@ export default function ShopBrowse() {
   const shownSoFar = Math.min(total ?? 0, pages * SHOP_PAGE_SIZE);
 
   return (
-    <ShopPage title={title} eyebrow={total == null ? "FUN Shop" : `${total} ${total === 1 ? "product" : "products"}`} backTo="/shop">
+    <ShopPage
+      title={title}
+      eyebrow={total == null ? "FUN Shop" : `${total} ${total === 1 ? "product" : "products"}`}
+      backTo="/shop"
+      wide="xl"
+    >
+      <div className="lg:grid lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
+      {/* Wide screens keep the filters in view beside the grid; narrower ones open them in a sheet. */}
+      <aside aria-labelledby="browse-filters-title" className="hidden lg:block">
+        <div className="sticky top-24 max-h-[calc(100dvh-7rem)] overflow-y-auto pb-6 pr-1 [scrollbar-width:thin]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="browse-filters-title" className="text-sm font-extrabold uppercase tracking-[0.08em] text-white">
+              Filters
+            </h2>
+            <button
+              type="button"
+              disabled={count === 0}
+              onClick={() => apply(clearFilters(filters))}
+              className={cn("inline-flex min-h-11 items-center px-2 text-xs text-slate-400 underline-offset-4 hover:text-white hover:underline disabled:opacity-40", SHOP_FOCUS)}
+            >
+              Clear all
+            </button>
+          </div>
+          <ShopFilterPanel filters={filters} onChange={(next) => apply(next)} facets={facets.data ?? undefined} dense />
+        </div>
+      </aside>
+
+      <div className="min-w-0">
       <form role="search" onSubmit={submitSearch} className="flex gap-2">
         <label htmlFor="browse-search" className="sr-only">
           Search the shop
@@ -119,7 +146,7 @@ export default function ShopBrowse() {
         <button
           type="button"
           onClick={() => setSheetOpen(true)}
-          className={cn(SHOP_SECONDARY_BUTTON, "px-4")}
+          className={cn(SHOP_SECONDARY_BUTTON, "px-4 lg:hidden")}
           aria-label={count > 0 ? `Filters, ${count} applied` : "Filters"}
         >
           <SlidersHorizontal className="size-4" aria-hidden />
@@ -190,7 +217,7 @@ export default function ShopBrowse() {
 
       <div className="mt-6">
         {first.loading ? (
-          <ProductGridSkeleton count={8} />
+          <ProductGridSkeleton count={8} beside />
         ) : first.error && !first.data ? (
           <ShopNotice
             title="Couldn't load products"
@@ -213,7 +240,7 @@ export default function ShopBrowse() {
           />
         ) : (
           <div className="grid gap-3">
-            <ProductGrid products={first.data?.items ?? []} heading="Products" />
+            <ProductGrid products={first.data?.items ?? []} heading="Products" beside />
             {Array.from({ length: pages - 1 }, (_, i) => (
               <ResultsPage key={`${canonical}:${i + 1}`} filters={filters} page={i + 1} />
             ))}
@@ -229,6 +256,9 @@ export default function ShopBrowse() {
             ) : null}
           </div>
         )}
+      </div>
+
+      </div>
       </div>
 
       <ShopFiltersSheet

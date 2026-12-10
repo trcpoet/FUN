@@ -136,6 +136,9 @@ functions, grants). Regenerate it after applying anything:
    guest's lives in localStorage, a member's is mirrored to `shop_cart_items` and merged in at
    sign-in. Saved items work the same way (`src/lib/shop/savedStore.ts` → `shop_merge_wishlist`).
    Quick add and the mini bag are app-wide sheets (`overlayStore.ts`, rendered from `main.tsx`).
+   The storefront opens on games near the shopper (`fetchGamesNearShop`: the same
+   `get_games_nearby` / `get_guest_games_nearby` pair via `pickReadRpc`, guest-visible columns
+   only) over a Mapbox Static Images map in the app's style (`src/lib/shop/staticMap.ts`).
    Checkout is `POST /api/shop-checkout` → `shop_create_pending_order` (service role:
    prices lines from the DB, reserves stock, adults only) → Stripe Checkout → back to
    `/shop/orders/:id`, confirmed by `/api/shop-checkout-confirm` and by `/api/stripe-webhook`

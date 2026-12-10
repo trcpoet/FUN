@@ -16,6 +16,7 @@ import {
   fetchShopCards,
   fetchShopFacets,
   fetchShopHome,
+  fetchGamesNearShop,
   fetchShopProduct,
   fetchShopVariantLines,
   searchShopProducts,
@@ -59,6 +60,15 @@ export const shopQueries = {
   cartLines: (variantIds: string[]) => {
     const ids = [...variantIds].sort();
     return { key: `shop:lines:${ids.join(",")}`, fetch: () => orThrow(fetchShopVariantLines(ids)) };
+  },
+  /**
+   * Games near the shopper (rounded to ~1 km in the key, so a small move reuses it).
+   * Guest and member rows differ only in host columns the shop never reads.
+   */
+  nearbyGames: (coords: { lat: number; lng: number }) => {
+    const lat = Math.round(coords.lat * 100) / 100;
+    const lng = Math.round(coords.lng * 100) / 100;
+    return { key: `shop:near:${lat},${lng}`, fetch: () => orThrow(fetchGamesNearShop(lat, lng)) };
   },
   /** Cards for a guest's device saves. Catalog data; the ids are the guest's own, never sent anywhere else. */
   savedCards: (productIds: string[]) => ({

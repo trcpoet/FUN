@@ -6,7 +6,7 @@ import { openQuickAdd } from "../../../lib/shop/overlayStore";
 import { prefetchShopProduct } from "../../../lib/shop/shopQueries";
 import { cn } from "../ui/utils";
 import { PriceTag, ProductArt } from "./ProductVisuals";
-import { SHOP_FOCUS } from "./ShopChrome";
+import { SHOP_FOCUS, SHOP_SECTION_HEADING } from "./ShopChrome";
 
 /**
  * A color row for a card: point at (or tap) a color to see the product in it; the
@@ -150,16 +150,19 @@ export function ProductGrid({
   products,
   priorityCount = 4,
   heading,
+  beside = false,
 }: {
   products: ShopProductCard[];
   priorityCount?: number;
   /** A screen-reader heading for a grid with no visible one above it (cards are h3). */
   heading?: string;
+  /** Next to a sidebar: four columns only once there is room for them. */
+  beside?: boolean;
 }) {
   return (
     <>
     {heading ? <h2 className="sr-only">{heading}</h2> : null}
-    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+    <ul className={cn("grid grid-cols-2 gap-3 sm:grid-cols-3", beside ? "xl:grid-cols-4" : "lg:grid-cols-4")}>
       {products.map((p, i) => (
         <li key={p.id}>
           <ProductCard product={p} priority={i < priorityCount} />
@@ -170,9 +173,9 @@ export function ProductGrid({
   );
 }
 
-export function ProductGridSkeleton({ count = 8 }: { count?: number }) {
+export function ProductGridSkeleton({ count = 8, beside = false }: { count?: number; beside?: boolean }) {
   return (
-    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-hidden>
+    <ul className={cn("grid grid-cols-2 gap-3 sm:grid-cols-3", beside ? "xl:grid-cols-4" : "lg:grid-cols-4")} aria-hidden>
       {Array.from({ length: count }, (_, i) => (
         <li key={i} className="animate-pulse rounded-3xl border border-white/[0.06] bg-white/[0.02] p-2">
           <div className="aspect-square rounded-[20px] bg-white/[0.06]" />
@@ -208,7 +211,7 @@ export function ProductShelf({
     <section aria-labelledby={headingId} className="mt-10">
       <div className="mb-3 flex items-end justify-between gap-3">
         <div>
-          <h2 id={headingId} className="text-lg font-black uppercase italic tracking-tighter text-white">
+          <h2 id={headingId} className={SHOP_SECTION_HEADING}>
             {title}
           </h2>
           {note ? <p className="text-xs text-slate-400">{note}</p> : null}

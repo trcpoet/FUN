@@ -12,6 +12,8 @@
 
 import { supabase } from "../supabase";
 import { getAuthSessionDeduped } from "../authDedup";
+import { pickReadRpc } from "../guestRpc";
+import type { NearbyGame } from "./nearby";
 import { isMissingRpc } from "../rpcErrors";
 import { retryTransient } from "../retryTransient";
 import type { CartItem } from "./cart";
@@ -72,6 +74,25 @@ export async function fetchShopFacets(category: string | null): Promise<Result<S
   if (!supabase) return { data: null, error: notConfigured() };
   const { data, error } = await retryTransient(() => supabase!.rpc("get_shop_facets", { p_category: category }));
   return { data: (data as ShopFacets | null) ?? null, error: toError(error, "filters") };
+}
+
+/** How far the storefront looks for games to gear up for. */
+export const SHOP_NEARBY_RADIUS_KM = 15;
+
+/**
+ * Games around a point, for the storefront — through the same member/guest pair as the
+ * map (`pickReadRpc`), and only the columns a guest may see: what, where, when, how many.
+ */
+export async function fetchGamesNearShop(lat: number, lng: number, radiusKm = SHOP_NEARBY_RADIUS_KM): Promise<Result<NearbyGame[]>> {
+  if (!supabase) return { data: [], error: notConfigured() };
+  const fn = await pickReadRpc("get_games_nearby", "get_guest_games_nearby");
+  const { data, error } = await retryTransient(() =>
+    supabase!
+      .rpc(fn, { lat, lng, radius_km: radiusKm })
+      .select("id,title,sport,starts_at,status,spots_remaining,location_label,lat,lng,distance_km")
+      .limit(200),
+  );
+  return { data: (data as NearbyGame[] | null) ?? [], error: error ? new Error(error.message || "Couldn't load games nearby.") : null };
 }
 
 /** Fresh name, price, picture and stock for cart lines — works signed out. */

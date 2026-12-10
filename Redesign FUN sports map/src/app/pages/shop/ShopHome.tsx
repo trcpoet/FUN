@@ -1,32 +1,107 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { Package, Search, Truck } from "lucide-react";
+import { LocateFixed, MapPin, Package, Search, Truck } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
 import { useMyProfile } from "../../../hooks/useMyProfile";
 import { useQuery } from "../../../hooks/useCachedQuery";
+import { getLastKnownCoords, locateOnce } from "../../../hooks/useGeolocation";
 import { SHOP_TTL_MS, shopQueries } from "../../../lib/shop/shopQueries";
-import { shopBrowsePath } from "../../../lib/shop/filters";
+import { EMPTY_FILTERS, shopBrowsePath } from "../../../lib/shop/filters";
 import { formatPrice } from "../../../lib/shop/money";
+import { gamesThisWeek, gearShelfTitle, sportCounts } from "../../../lib/shop/nearby";
+import { SHOP_NEARBY_RADIUS_KM } from "../../../lib/shop/shopApi";
 import { FREE_SHIPPING_THRESHOLD_CENTS } from "../../../lib/shop/shipping";
 import { sportEmoji } from "../../../lib/sportVisuals";
+import { NearbyGamesHero } from "../../components/shop/NearbyGamesHero";
 import { ProductArt } from "../../components/shop/ProductVisuals";
 import { ProductGridSkeleton, ProductShelf } from "../../components/shop/ProductCard";
-import { SHOP_FOCUS, SHOP_PRIMARY_BUTTON, ShopNotice, ShopPage, TestModeNote } from "../../components/shop/ShopChrome";
+import {
+  SHOP_FOCUS,
+  SHOP_PRIMARY_BUTTON,
+  SHOP_SECONDARY_BUTTON,
+  SHOP_SECTION_HEADING,
+  ShopNotice,
+  ShopPage,
+  TestModeNote,
+} from "../../components/shop/ShopChrome";
 import { cn } from "../../components/ui/utils";
 
 const NO_SPORTS: string[] = [];
 
+function ShopSearch() {
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    navigate(shopBrowsePath({ q: q.trim() }));
+  };
+  return (
+    <form role="search" onSubmit={submit} className="flex max-w-lg gap-2">
+      <label htmlFor="shop-search" className="sr-only">
+        Search the shop
+      </label>
+      <div className="relative flex-1">
+        <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden />
+        <input
+          id="shop-search"
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Basketball shoes, yoga mat…"
+          autoComplete="off"
+          enterKeyHint="search"
+          className={cn(
+            "h-12 w-full rounded-full border border-white/10 bg-black/40 pl-11 pr-4 text-sm text-white placeholder:text-slate-400",
+            SHOP_FOCUS,
+          )}
+        />
+      </div>
+      <button type="submit" className={SHOP_PRIMARY_BUTTON}>
+        Search
+      </button>
+    </form>
+  );
+}
+
+function Promises({ className }: { className?: string }) {
+  return (
+    <ul className={cn("flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-300", className)}>
+      <li className="inline-flex items-center gap-1.5">
+        <Truck className="size-4 text-primary" aria-hidden /> Free shipping over {formatPrice(FREE_SHIPPING_THRESHOLD_CENTS)}
+      </li>
+      <li className="inline-flex items-center gap-1.5">
+        <Package className="size-4 text-primary" aria-hidden /> 30-day returns
+      </li>
+    </ul>
+  );
+}
+
 /**
  * /shop — the storefront. Open to everyone: the catalog names no one, so a guest
  * browses, fills a bag and only meets an account at checkout.
+ *
+ * With games around the shopper (their last location from the map, or "Use my
+ * location"), it opens on them — the "Map-native" direction: the sports in play, a
+ * map of the week's games, and gear for the chosen sport. Without, the classic hero.
  */
 export default function ShopHome() {
-  const navigate = useNavigate();
   const { user } = useAuth();
   const { athleteProfile } = useMyProfile();
-  const sports = user ? (athleteProfile.primarySports ?? NO_SPORTS) : NO_SPORTS;
-  const home = useQuery(shopQueries.home(sports), SHOP_TTL_MS);
-  const [q, setQ] = useState("");
+  const mySports = user ? (athleteProfile.primarySports ?? NO_SPORTS) : NO_SPORTS;
+  const home = useQuery(shopQueries.home(mySports), SHOP_TTL_MS);
+
+  const [coords, setCoords] = useState(getLastKnownCoords);
+  const [locating, setLocating] = useState<"idle" | "asking" | "unavailable">("idle");
+  const near = useQuery(coords ? shopQueries.nearbyGames(coords) : null, SHOP_TTL_MS);
+  const [now] = useState(() => new Date());
+  const week = useMemo(() => (near.data ? gamesThisWeek(near.data, now) : []), [near.data, now]);
+  const nearSports = useMemo(() => sportCounts(week), [week]);
+  const [pickedSport, setPickedSport] = useState<string | null>(null);
+  const activeSport = pickedSport && nearSports.some((s) => s.sport === pickedSport) ? pickedSport : (nearSports[0]?.sport ?? null);
+  const gear = useQuery(activeSport ? shopQueries.search({ ...EMPTY_FILTERS, sport: activeSport }, 0) : null, SHOP_TTL_MS);
+  const gearItems = (gear.data?.items ?? []).filter((c) => c.in_stock).slice(0, 10);
+  const nearbyMode = coords != null && week.length > 0;
+  const nearbyPending = coords != null && near.loading;
 
   useEffect(() => {
     const previous = document.title;
@@ -36,56 +111,102 @@ export default function ShopHome() {
     };
   }, []);
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    navigate(shopBrowsePath({ q: q.trim() }));
+  const gearUp = (sport: string) => {
+    setPickedSport(sport);
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() =>
+      document.getElementById("shop-gear")?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" }),
+    );
+  };
+
+  const useMyLocation = async () => {
+    setLocating("asking");
+    const next = await locateOnce();
+    if (next) {
+      setCoords(next);
+      setLocating("idle");
+    } else {
+      setLocating("unavailable");
+    }
   };
 
   const data = home.data;
 
   return (
     <ShopPage title="FUN Shop" eyebrow="Gear for the next game" backTo="/" backLabel="Back to the map">
-      <section className="relative overflow-hidden rounded-[32px] border border-white/[0.08] bg-gradient-to-br from-primary/15 via-white/[0.02] to-violet-500/10 px-5 py-8 sm:px-8 sm:py-10">
-        <p className="text-[11px] font-black uppercase tracking-[0.25em] text-primary">Made to play</p>
-        <h2 className="mt-2 max-w-xl text-3xl font-black uppercase italic leading-[0.95] tracking-tighter text-white sm:text-5xl">
-          Gear up for the next game.
-        </h2>
-        <p className="mt-3 max-w-md text-sm leading-relaxed text-slate-300">
-          Shoes, kits and equipment picked for the sports people actually play on the map.
-        </p>
-        <form role="search" onSubmit={submit} className="mt-6 flex max-w-lg gap-2">
-          <label htmlFor="shop-search" className="sr-only">
-            Search the shop
-          </label>
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden />
-            <input
-              id="shop-search"
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Basketball shoes, yoga mat…"
-              autoComplete="off"
-              enterKeyHint="search"
-              className={cn(
-                "h-12 w-full rounded-full border border-white/10 bg-black/40 pl-11 pr-4 text-sm text-white placeholder:text-slate-400",
-                SHOP_FOCUS,
-              )}
-            />
+      {nearbyPending ? (
+        <div className="h-[34rem] animate-pulse rounded-[32px] border border-white/[0.06] bg-white/[0.03] lg:h-[26rem]" aria-hidden />
+      ) : nearbyMode && coords ? (
+        <>
+          <NearbyGamesHero
+            center={coords}
+            games={week}
+            sports={nearSports}
+            activeSport={activeSport}
+            onPickSport={setPickedSport}
+            onGearUp={gearUp}
+            now={now}
+          />
+          <div className="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="w-full sm:max-w-lg sm:flex-1">
+              <ShopSearch />
+            </div>
+            <Promises />
           </div>
-          <button type="submit" className={SHOP_PRIMARY_BUTTON}>
-            Search
-          </button>
-        </form>
-        <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-300">
-          <li className="inline-flex items-center gap-1.5">
-            <Truck className="size-4 text-primary" aria-hidden /> Free shipping over {formatPrice(FREE_SHIPPING_THRESHOLD_CENTS)}
-          </li>
-          <li className="inline-flex items-center gap-1.5">
-            <Package className="size-4 text-primary" aria-hidden /> 30-day returns
-          </li>
-        </ul>
-      </section>
+        </>
+      ) : (
+        <section className="relative overflow-hidden rounded-[32px] border border-white/[0.08] bg-gradient-to-br from-primary/15 via-white/[0.02] to-violet-500/10 px-5 py-8 sm:px-8 sm:py-10">
+          <p className="text-[11px] font-black uppercase tracking-[0.25em] text-primary">Made to play</p>
+          <h2 className="mt-2 max-w-xl text-3xl font-black uppercase italic leading-[0.95] tracking-tighter text-white sm:text-5xl">
+            Gear up for the next game.
+          </h2>
+          <p className="mt-3 max-w-md text-sm leading-relaxed text-slate-300">
+            Shoes, kits and equipment picked for the sports people actually play on the map.
+          </p>
+          <div className="mt-6">
+            <ShopSearch />
+          </div>
+          <Promises className="mt-6" />
+          {coords == null ? (
+            <div className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-white/[0.08] bg-black/25 px-4 py-3">
+              <MapPin className="size-4 shrink-0 text-primary" aria-hidden />
+              <p className="min-w-0 flex-1 text-sm text-slate-300" aria-live="polite">
+                {locating === "unavailable"
+                  ? "Couldn't get your location. Allow it for this site to see gear for games near you."
+                  : "See gear for the games happening near you."}
+              </p>
+              <button
+                type="button"
+                onClick={() => void useMyLocation()}
+                disabled={locating === "asking"}
+                className={cn(SHOP_SECONDARY_BUTTON, "min-h-11 px-4")}
+              >
+                <LocateFixed className="size-4" aria-hidden />
+                {locating === "asking" ? "Locating…" : "Use my location"}
+              </button>
+            </div>
+          ) : near.data && week.length === 0 ? (
+            <p className="mt-6 flex flex-wrap items-center gap-2 text-sm text-slate-300">
+              <MapPin className="size-4 shrink-0 text-primary" aria-hidden />
+              No games within {SHOP_NEARBY_RADIUS_KM} km this week.
+              <Link to="/" className="font-semibold text-primary underline underline-offset-4 hover:text-white">
+                Start one on the map
+              </Link>
+            </p>
+          ) : null}
+        </section>
+      )}
+
+      {nearbyMode && activeSport && gearItems.length > 0 ? (
+        <div id="shop-gear" className="scroll-mt-24">
+          <ProductShelf
+            title={gearShelfTitle(activeSport, week, now)}
+            products={gearItems}
+            seeAllTo={shopBrowsePath({ sport: activeSport })}
+            seeAllLabel={`See all ${activeSport.toLowerCase()} gear`}
+          />
+        </div>
+      ) : null}
 
       {home.loading ? (
         <div className="mt-10" role="status" aria-live="polite">
@@ -108,7 +229,7 @@ export default function ShopHome() {
         <>
           {data.categories.length > 0 ? (
             <section aria-labelledby="shop-departments" className="mt-10">
-              <h2 id="shop-departments" className="mb-3 text-lg font-black uppercase italic tracking-tighter text-white">
+              <h2 id="shop-departments" className={cn(SHOP_SECTION_HEADING, "mb-3")}>
                 Shop by department
               </h2>
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -141,15 +262,15 @@ export default function ShopHome() {
 
           <ProductShelf
             title="For your sports"
-            note={sports.length > 0 ? `Because you play ${sports.slice(0, 2).join(" and ")}` : undefined}
+            note={mySports.length > 0 ? `Because you play ${mySports.slice(0, 2).join(" and ")}` : undefined}
             products={data.for_you}
-            seeAllTo={sports[0] ? shopBrowsePath({ sport: sports[0] }) : undefined}
+            seeAllTo={mySports[0] ? shopBrowsePath({ sport: mySports[0] }) : undefined}
           />
           <ProductShelf title="Featured" products={data.featured} seeAllTo={shopBrowsePath({ sort: "featured" })} />
 
           {data.sports.length > 0 ? (
             <section aria-labelledby="shop-sports" className="mt-10">
-              <h2 id="shop-sports" className="mb-3 text-lg font-black uppercase italic tracking-tighter text-white">
+              <h2 id="shop-sports" className={cn(SHOP_SECTION_HEADING, "mb-3")}>
                 Shop by sport
               </h2>
               <ul className="flex flex-wrap gap-2">
