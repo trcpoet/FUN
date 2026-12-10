@@ -27,7 +27,22 @@ export function notificationLabel(n: NotificationLike): string {
   if (n.type === "game_invite") return "You were invited to a game.";
   if (n.type === "note_new_activity") return "New replies on a note you follow.";
   if (n.type === "note_comment_liked") return "Someone liked your comment.";
+  if (n.type === "game_updated") return gameUpdatedLabel(p);
   return "New notification";
+}
+
+/**
+ * "Sunday Run: new time" — what moved in a game you are in. `update_game` lists
+ * the changes in `changed` (time, duration, place); anything else reads generically.
+ */
+function gameUpdatedLabel(p: Record<string, unknown>): string {
+  const title = str(p.title)?.trim() || "A game you're in";
+  const changed = Array.isArray(p.changed) ? p.changed.filter((c): c is string => typeof c === "string") : [];
+  const words: Record<string, string> = { time: "new time", duration: "new length", place: "new place" };
+  const parts = changed.map((c) => words[c]).filter(Boolean);
+  if (parts.length === 0) return `${title} was updated.`;
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return `${title}: ${list}.`;
 }
 
 /** Whoever caused it, under whichever key the trigger that wrote it used. */
@@ -49,7 +64,7 @@ function actorUserId(p: Record<string, unknown>): string | null {
  */
 export function notificationHref(n: NotificationLike): string | null {
   const p = payloadOf(n);
-  if (n.type === "game_nearby" || n.type === "game_invite") {
+  if (n.type === "game_nearby" || n.type === "game_invite" || n.type === "game_updated") {
     const gameId = str(p.game_id);
     return gameId ? `/?focusGameId=${encodeURIComponent(gameId)}` : null;
   }

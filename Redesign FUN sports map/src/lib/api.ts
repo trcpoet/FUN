@@ -1199,6 +1199,60 @@ export async function checkNearbySimilarGames(params: {
   return data as NearbySimilarGame[];
 }
 
+/** What `update_game` raises, in words a host can act on. */
+const UPDATE_GAME_ERRORS: Record<string, string> = {
+  not_signed_in: "Sign in to edit your game.",
+  not_host: "Only the host can edit this game.",
+  game_not_found: "This game isn't on the map any more.",
+  game_ended: "This game has finished, so it can't be edited.",
+  start_in_past: "Pick a start time in the future.",
+  duration_out_of_range: "A game runs between 15 minutes and 8 hours.",
+  invalid_visibility: "Pick who can see and join this game.",
+  spots_out_of_range: "A game needs at least 2 spots.",
+};
+
+/**
+ * Change a game you host: its name, description, time, length, roster size, who
+ * can join, preferences and the place's name. The pin and the sport stay put.
+ *
+ * The server enforces the rules (host only, not finished, no start in the past,
+ * never fewer spots than players already in) and tells everyone in the game when
+ * the time, length or place moves; this only translates its refusals.
+ */
+export async function updateGame(params: {
+  gameId: string;
+  title: string;
+  description: string | null;
+  /** ISO start. Ignored by the server once the game is live. */
+  startsAt: string | null;
+  durationMinutes: number;
+  spotsNeeded: number;
+  visibility: GameVisibility;
+  requirements: Record<string, unknown> | null;
+  locationLabel: string | null;
+}): Promise<{ error: Error | null }> {
+  if (!supabase) return { error: new Error("Supabase not configured") };
+  const { error } = await supabase.rpc("update_game", {
+    p_game_id: params.gameId,
+    p_title: params.title.trim(),
+    p_description: params.description?.trim() ?? "",
+    p_starts_at: params.startsAt,
+    p_duration_minutes: clampDurationMinutes(params.durationMinutes),
+    p_spots_needed: Math.max(2, Math.round(params.spotsNeeded)),
+    p_visibility: normalizeVisibility(params.visibility),
+    p_requirements: params.requirements,
+    p_location_label: params.locationLabel?.trim() || null,
+  });
+  if (!error) {
+    expireFeed();
+    return { error: null };
+  }
+  const known = UPDATE_GAME_ERRORS[error.message];
+  // `spots_below_players` carries the count in its hint ("3 players are already in…").
+  const text = known ?? (error.message === "spots_below_players" && error.hint ? `${error.hint}.` : error.message);
+  return { error: new Error(text) };
+}
+
 const ALLOWED_VISIBILITIES: GameVisibility[] = ["public", "friends_only", "invite_only"];
 
 function normalizeVisibility(v: GameVisibility | undefined): GameVisibility {

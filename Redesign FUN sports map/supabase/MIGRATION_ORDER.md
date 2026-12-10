@@ -660,6 +660,31 @@ is done.
   hidden from anon), then confirmed over `/rest/v1` as a guest. The images are the
   illustrated `art:` paths the seed now writes until product photos exist.
 
+- **`20261210100000_update_game.sql` — ✅ APPLIED 2026-12-10.**
+  Adds `public.update_game(...)`: the host changes a game's name, description, start,
+  length, roster size, visibility, preferences and place name in place. Host only; refused
+  once the game has finished; a new start must be in the future and a live game's start
+  never moves; the roster never drops below the host and players already in, and raising it
+  promotes substitutes in join order (as `leave_game` does) before open/full is recomputed.
+  A change of time, length or place enqueues a `game_updated` notification for everyone in
+  the game but the host. `ends_at` stays derived by `trg_games_set_ends_at`, which is why
+  `starts_at`/`duration_minutes` are only written when they change. EXECUTE for
+  `authenticated` and `service_role` only.
+
+  Tested on a local Postgres 18 with the real `games_set_ends_at` and
+  `enqueue_notification` bodies: outsider refused, past start refused, duration out of
+  range refused, roster below players refused, substitutes promoted in join order with
+  open/full recomputed, notifications only for time/length/place and never to the host, a
+  live game's end runs from `live_started_at`, finished games refused, and `anon` has no
+  EXECUTE.
+
+  Rehearsed on production before applying, inside a rolled-back transaction on a throwaway
+  game made by `create_game`: a non-host, a past start and a 1-spot roster were refused; a
+  new time, length, place and roster saved with `ends_at` recomputed, the earliest
+  substitute promoted and the game full, and the 3 others in it notified but not the host; a
+  roster-only edit notified nobody. After applying: EXECUTE for `authenticated` and
+  `service_role` only, and over `/rest/v1` a guest gets `42501` on `update_game`.
+
 - **`20261210110000_venue_edit_suggestions.sql` — ✅ APPLIED 2026-12-10.**
   Members suggest a venue's name, sports, surface, lights, hours or website; a value shows
   once two different members agree (most supporters wins, newest breaks a tie, a withdrawal
