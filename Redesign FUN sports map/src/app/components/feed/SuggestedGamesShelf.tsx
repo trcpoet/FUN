@@ -3,11 +3,9 @@ import { Plus, Sparkles } from "lucide-react";
 import { FEED_TTL_MS, SUGGESTED_RADIUS_KM, feedQueries } from "../../../lib/feedQueries";
 import { friendlyRpcError } from "../../../lib/rpcErrors";
 import { useQuery } from "../../../hooks/useCachedQuery";
-import { GameHeadline } from "../game/GameHeadline";
-import { GameStatusChip } from "../game/GameStatusChip";
-import { spotsLabel } from "../game/SpotsBar";
-import { sportEmojiFor } from "../../../lib/sportDisplay";
 import { useSharedNow } from "../../../hooks/useSharedNow";
+import { GameEventCard } from "../cards/GameEventCard";
+import { PosterChip } from "../cards/PosterImage";
 
 /**
  * "Is anyone playing my sport near me tonight?"
@@ -29,14 +27,14 @@ function ShelfSkeleton() {
       {[0, 1, 2].map((i) => (
         <div
           key={i}
-          className="flex h-[148px] w-[220px] shrink-0 animate-pulse flex-col gap-3 rounded-3xl bg-surface-1 p-4"
+          className="flex w-[260px] shrink-0 flex-col gap-3"
           style={{ animationDelay: `${i * 90}ms` }}
           aria-hidden
         >
-          <div className="h-4 w-16 rounded-full bg-white/10" />
-          <div className="h-3 w-3/4 rounded bg-white/10" />
-          <div className="h-3 w-1/2 rounded bg-white/5" />
-          <div className="mt-auto h-2.5 w-2/3 rounded bg-white/5" />
+          <div className="aspect-[16/10] w-full animate-pulse rounded-lg bg-surface-1" />
+          <div className="h-3 w-1/2 animate-pulse rounded bg-white/10" />
+          <div className="h-4 w-3/4 animate-pulse rounded bg-white/10" />
+          <div className="h-3 w-2/3 animate-pulse rounded bg-white/5" />
         </div>
       ))}
     </div>
@@ -116,44 +114,22 @@ export function SuggestedGamesShelf(props: {
           ) : null}
         </div>
       ) : (
-        <ul className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 scrollbar-hide">
-          {rows.map((g) => {
-
-            return (
-              <li key={g.id} className="w-[220px] shrink-0 snap-start">
-                <button
-                  type="button"
-                  onClick={() => onOpenGame(g.id)}
-                  className="flex h-full w-full flex-col gap-2 rounded-3xl bg-surface-1 p-4 text-left transition-colors hover:bg-surface-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg leading-none" aria-hidden>
-                      {sportEmojiFor(g.sport ?? "")}
-                    </span>
-                    {g.sport_match ? (
-                      <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-primary">
-                        Your sport
-                      </span>
-                    ) : null}
-                    <GameStatusChip game={g} nowMs={nowMs} size="xs" />
-                  </div>
-
-                  <GameHeadline game={g} nowMs={nowMs} variant="short" />
-
-                  <p className="line-clamp-2 text-xs leading-snug text-slate-300">
-                    {g.title?.trim() || "Pickup game"}
-                  </p>
-
-                  <p className="mt-auto pt-1 text-[11px] tabular-nums text-slate-400">
-                    {spotsLabel(g)}
-                    {g.distance_km != null
-                      ? ` · ${g.distance_km < 1 ? `${Math.round(g.distance_km * 1000)} m` : `${g.distance_km.toFixed(1)} km`}`
-                      : ""}
-                  </p>
-                </button>
-              </li>
-            );
-          })}
+        <ul className="-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 scrollbar-hide">
+          {rows.map((g) => (
+            <li key={g.id} className="w-[260px] shrink-0 snap-start">
+              <GameEventCard
+                game={g}
+                nowMs={nowMs}
+                size="compact"
+                onOpen={() => onOpenGame(g.id)}
+                posterAction={
+                  g.sport_match ? (
+                    <PosterChip className="bg-primary text-primary-foreground">Your sport</PosterChip>
+                  ) : undefined
+                }
+              />
+            </li>
+          ))}
         </ul>
       )}
     </section>

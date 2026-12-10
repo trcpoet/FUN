@@ -81,19 +81,9 @@ function availabilityLabel(value: string | null): string | null {
 
 function LiveSectionSkeleton() {
   return (
-    <div className="grid gap-4 px-1" aria-hidden>
+    <div className="grid gap-10" aria-hidden>
       {[0, 1].map((i) => (
-        <div
-          key={i}
-          className="rounded-3xl border border-white/[0.08] bg-white/[0.02] p-5 animate-pulse flex gap-4"
-        >
-          <div className="size-12 shrink-0 rounded-2xl bg-white/10" />
-          <div className="flex-1 space-y-2 pt-1">
-            <div className="h-2.5 w-24 rounded bg-white/10" />
-            <div className="h-3 w-full rounded bg-white/10" />
-            <div className="h-3 w-4/5 rounded bg-white/5" />
-          </div>
-        </div>
+        <PostSkeleton key={i} posterClass="aspect-[16/8]" />
       ))}
     </div>
   );
@@ -101,21 +91,22 @@ function LiveSectionSkeleton() {
 
 function GlobalNetworkSkeleton() {
   return (
-    <div className="grid gap-6" aria-hidden>
+    <div className="grid gap-10" aria-hidden>
       {[0, 1, 2].map((i) => (
-        <div
-          key={i}
-          className="rounded-3xl border border-white/[0.08] bg-white/[0.02] p-6 animate-pulse space-y-3"
-        >
-          <div className="flex items-center gap-3">
-            <div className="size-9 rounded-2xl bg-white/10" />
-            <div className="h-2.5 w-28 rounded bg-white/10" />
-          </div>
-          <div className="h-3 w-full rounded bg-white/10" />
-          <div className="h-3 w-[88%] rounded bg-white/5" />
-          <div className="h-40 w-full rounded-2xl bg-white/5" />
-        </div>
+        <PostSkeleton key={i} posterClass="aspect-[41/30]" />
       ))}
+    </div>
+  );
+}
+
+/** A post-shaped placeholder: poster, the meta line, the headline, the action row. */
+function PostSkeleton({ posterClass }: { posterClass: string }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className={cn("w-full animate-pulse rounded-lg bg-surface-1", posterClass)} />
+      <div className="h-3 w-40 animate-pulse rounded bg-white/10" />
+      <div className="h-5 w-3/4 animate-pulse rounded bg-white/10" />
+      <div className="h-3 w-1/2 animate-pulse rounded bg-white/5" />
     </div>
   );
 }
@@ -525,7 +516,7 @@ export default function Feed() {
           className="pointer-events-none absolute inset-0 z-[1] bg-black/35 backdrop-blur-2xl"
           aria-hidden
         />
-        <div className="relative z-10 mx-auto max-w-3xl w-full px-4 pt-6 pb-4">
+        <div className="relative z-10 mx-auto max-w-2xl w-full px-4 pt-6 pb-4">
           <div className="flex items-center justify-between gap-4 mb-6">
             <div className="flex items-center gap-3">
               <button
@@ -621,7 +612,7 @@ export default function Feed() {
         </div>
       </header>
 
-      <main className="relative mx-auto w-full max-w-3xl px-4 py-8 pb-32">
+      <main className="relative mx-auto w-full max-w-2xl px-4 py-8 pb-32">
         {tab === "discovery" && (
           <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] border border-white/[0.08] bg-white/[0.02] px-4 py-3">
@@ -736,7 +727,7 @@ export default function Feed() {
                   Nothing in the network stream yet — post a status, drop a map note, or share a photo from your profile.
                 </p>
               ) : (
-                <ul className="grid gap-6">
+                <ul className="grid gap-12">
                   {mergedGlobal.map((row, i) => (
                     <li key={globalNetworkRowKey(row, i)}>
                       {renderGlobalNetworkItem(row, {
@@ -790,7 +781,7 @@ export default function Feed() {
                   Nothing from your squad yet — follow players and share photos to fill this in.
                 </p>
               ) : (
-                <ul className="grid gap-6">
+                <ul className="grid gap-12">
                   {activitySocial.map((row, i) => (
                     <li key={globalNetworkRowKey(row, i)}>
                       {renderGlobalNetworkItem(row, {
@@ -827,7 +818,7 @@ export default function Feed() {
               ) : liveNotes.length === 0 ? (
                 <p className="text-xs text-slate-500 px-1">No map notes in range yet.</p>
               ) : (
-                <ul className="grid gap-6">
+                <ul className="grid gap-12">
                   {liveNotes.map((it) => (
                     <li key={`feed-note:${it.id}`}>
                       <NoteFeedCard
@@ -957,7 +948,7 @@ export default function Feed() {
                 </button>
               </div>
             ) : (
-              <ul className="grid gap-6">
+              <ul className="grid gap-12">
                 {followingStream.map((row, i) => (
                   <li key={globalNetworkRowKey(row, i)}>
                     {renderGlobalNetworkItem(row, {

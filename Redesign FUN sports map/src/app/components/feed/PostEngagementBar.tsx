@@ -128,9 +128,10 @@ export function PostEngagementBar(props: {
           type="button"
           onClick={() => void openThread()}
           aria-expanded={open}
+          aria-label={`${commentCount} ${commentCount === 1 ? "comment" : "comments"} — ${open ? "hide" : "show"}`}
           className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 transition-colors hover:text-sky-300"
         >
-          <MessageCircle className="size-4" />
+          <MessageCircle className="size-4" aria-hidden />
           {commentCount > 0 ? <span className="tabular-nums">{commentCount}</span> : null}
         </button>
         <button
