@@ -1320,7 +1320,6 @@ export default function App() {
         onProfilePrefetch={prefetchAccountScreen}
         onAccountPrefetch={prefetchAccountScreen}
         onFeedPrefetch={prefetchFeed}
-        onShopPrefetch={prefetchShopScreen}
         userAvatarUrl={avatarUrl ?? null}
         favoriteSport={favoriteSport}
         mapSearch={{
@@ -1379,14 +1378,7 @@ export default function App() {
           currentUserId={currentUserId}
           liveNowOpen={liveNowOpen}
           mapMinuteEpoch={mapMinuteEpoch}
-          onOpenMessages={() => {
-            if (!currentUserId) {
-              setSignInGate("chat");
-              return;
-            }
-            setMessengerFocus(null);
-            setMessagesOpen(true);
-          }}
+          onShopPrefetch={prefetchShopScreen}
         />
       </div>
 

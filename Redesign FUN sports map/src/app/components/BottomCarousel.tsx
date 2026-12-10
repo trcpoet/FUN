@@ -4,17 +4,17 @@ import {
   Flame,
   MapPin,
   ChevronRight,
-  Activity,
-  Users,
-  Calendar,
   Settings,
   Clock,
   ShoppingBag,
+  Dumbbell,
 } from "lucide-react";
+import { toast } from "sonner";
 import { format } from "date-fns";
 import { cn } from "./ui/utils";
-import { useIsMobile } from "./ui/use-mobile";
 import { useNavigate } from "react-router";
+import { useShopCartCount } from "../../hooks/useShopCart";
+import { prefetchChunk } from "../../lib/staleChunk";
 import type { GameRow } from "../../lib/supabase";
 import {
   formatLiveStripCardSummary,
@@ -28,12 +28,14 @@ function formatDistance(km: number): string {
   return `${mi.toFixed(1)} mi away`;
 }
 
+/**
+ * The pillars, around the Map button: Shop, Workouts, Settings. Feed, alerts and chat
+ * live in the map's top controls, so they are not repeated here.
+ */
 const NAV_ITEMS = [
   { id: "map", label: "Map", Icon: MapPin, active: true },
-  { id: "activity", label: "Activity", Icon: Activity, active: false },
-  { id: "events", label: "Events", Icon: Calendar, active: false },
-  { id: "social", label: "Social", Icon: Users, active: false },
   { id: "shop", label: "Shop", Icon: ShoppingBag, active: false },
+  { id: "workouts", label: "Workouts", Icon: Dumbbell, active: false },
   { id: "settings", label: "Settings", Icon: Settings, active: false },
 ];
 
@@ -49,8 +51,8 @@ export type BottomCarouselProps = {
   liveNowOpen?: boolean;
   /** Bumps when the clock minute changes so “Starts in X min” stays fresh. */
   mapMinuteEpoch?: number;
-  /** Mobile nav: open the messenger as a full-screen experience (sheet). */
-  onOpenMessages?: () => void;
+  /** Warm the shop (chunk + storefront data) when the pointer reaches its item. */
+  onShopPrefetch?: () => Promise<unknown>;
 };
 
 const BADGE_TONE_CLASS: Record<LiveStripBadgeTone, string> = {
@@ -68,12 +70,12 @@ export const BottomCarousel = ({
   currentUserId = null,
   liveNowOpen = false,
   mapMinuteEpoch = 0,
-  onOpenMessages,
+  onShopPrefetch,
 }: BottomCarouselProps) => {
   void mapMinuteEpoch;
   const liveNowMs = Date.now();
-  const isMobile = useIsMobile();
   const navigate = useNavigate();
+  const bagCount = useShopCartCount();
   const [radialMenuOpen, setRadialMenuOpen] = useState(false);
   const radialRef = useRef<HTMLDivElement | null>(null);
   const reduceMotion = useReducedMotion();
@@ -102,16 +104,13 @@ export const BottomCarousel = ({
 
   const handleNav = (id: string) => {
     setRadialMenuOpen(false);
-    if (id === "activity") {
-      navigate("/feed");
-      return;
-    }
-    if (id === "events") {
-      navigate("/feed?tab=notifications");
-      return;
-    }
-    if (id === "social") {
-      onOpenMessages?.();
+    if (id === "workouts") {
+      // The tracker's page is the next pillar; until it exists, say so rather than
+      // open an empty screen.
+      toast("Workout tracker is coming soon", {
+        id: "workouts-soon",
+        description: "Log workouts, track your PRs and see your training week — right next to the map.",
+      });
       return;
     }
     if (id === "settings") {
@@ -259,12 +258,11 @@ export const BottomCarousel = ({
         </>
       )}
 
-      {/* Mobile only: circular nav — center Map button reveals four others on press.
-          pointer-events stay off the full-width row and the 112px cluster box — only
-          the actual controls take input, so the map is draggable right up to the edge
-          of each button. */}
-      {isMobile && (
-        <div className="flex justify-center mt-4 mb-4 pointer-events-none relative z-[50]">
+      {/* Circular nav, on every screen size — the center Map button fans the pillars out
+          above it. pointer-events stay off the full-width row and the 112px cluster box —
+          only the actual controls take input, so the map is draggable right up to the
+          edge of each button. */}
+      <div className="flex justify-center mt-4 mb-4 pointer-events-none relative z-[50]">
           <div className="pointer-events-none relative w-28 h-28" ref={radialRef}>
             {/* Legibility scrim behind the cluster only — never intercepts pointers,
                 so the map keeps every pan/pinch gesture while the menu is open. */}
@@ -308,10 +306,16 @@ export const BottomCarousel = ({
             <AnimatePresence>
               {radialMenuOpen &&
                 NAV_ITEMS.filter((i) => i.id !== "map").map(({ id, label, Icon }, i, satellites) => {
-                  // Even spacing for however many items there are; five 44px buttons need
-                  // a wider ring than four to keep a gap between touch targets.
-                  const angle = (i / satellites.length) * 360 - 90;
-                  const r = satellites.length > 4 ? 54 : 44;
+                  // A fan over the top of the button — it sits at the bottom of the screen,
+                  // so nothing should open downward. Up to four items share a 120–160° arc;
+                  // at r=64 each 44px item clears the 56px Map button by 14px and its
+                  // neighbour by 20px, so a thumb can't catch two at once.
+                  const spread = satellites.length <= 3 ? 120 : 160;
+                  const angle =
+                    satellites.length === 1 ? -90 : -90 - spread / 2 + (i * spread) / (satellites.length - 1);
+                  const r = 64;
+                  const isShop = id === "shop";
+                  const itemLabel = isShop && bagCount > 0 ? `${label}, ${bagCount} in your bag` : label;
                   const x = Math.cos((angle * Math.PI) / 180) * r;
                   const y = Math.sin((angle * Math.PI) / 180) * r;
                   return (
@@ -341,12 +345,21 @@ export const BottomCarousel = ({
                                 delay: 0.03 * i,
                               }
                         }
-                        className="w-11 h-11 rounded-full bg-slate-800/95 border border-slate-600 shadow-lg flex items-center justify-center text-slate-300 hover:text-emerald-400 hover:border-emerald-500/50 transition-colors"
+                        className="relative w-11 h-11 rounded-full bg-slate-800/95 border border-slate-600 shadow-lg flex items-center justify-center text-slate-300 hover:text-emerald-400 hover:border-emerald-500/50 transition-colors"
                         title={label}
-                        aria-label={label}
+                        aria-label={itemLabel}
+                        onPointerEnter={isShop && onShopPrefetch ? () => prefetchChunk(onShopPrefetch) : undefined}
                         onClick={() => handleNav(id)}
                       >
-                        <Icon className="w-5 h-5" />
+                        <Icon className="w-5 h-5" aria-hidden />
+                        {isShop && bagCount > 0 ? (
+                          <span
+                            aria-hidden
+                            className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-background bg-primary px-1 text-[10px] font-bold text-primary-foreground"
+                          >
+                            {bagCount > 9 ? "9+" : bagCount}
+                          </span>
+                        ) : null}
                       </motion.button>
                     </div>
                   );
@@ -354,8 +367,7 @@ export const BottomCarousel = ({
             </AnimatePresence>
             </div>
           </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 };
