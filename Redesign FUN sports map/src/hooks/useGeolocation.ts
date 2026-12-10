@@ -36,6 +36,26 @@ function persistLastKnownCoords(coords: { lat: number; lng: number }) {
   }
 }
 
+/**
+ * One coarse fix, when someone asks for it (the shop's "Use my location"): no watch,
+ * a cached position is fine, and it is remembered like the map's own fixes. Null when
+ * unsupported, denied or too slow.
+ */
+export function locateOnce(timeoutMs = 10_000): Promise<{ lat: number; lng: number } | null> {
+  if (typeof navigator === "undefined" || !navigator.geolocation) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const next = { lat: position.coords.latitude, lng: position.coords.longitude };
+        persistLastKnownCoords(next);
+        resolve(next);
+      },
+      () => resolve(null),
+      { enableHighAccuracy: false, maximumAge: 10 * 60_000, timeout: timeoutMs },
+    );
+  });
+}
+
 type GeolocationOptions = {
   /**
    * A precise, never-cached fix, which can take the full timeout to arrive. The map

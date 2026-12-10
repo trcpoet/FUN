@@ -230,6 +230,10 @@ export type {
 
 // Saved venues live in `./savedVenues.ts`.
 export { toggleSavedVenue, fetchMySavedVenues, fetchSavedVenueIds } from "./savedVenues";
+
+// The shop lives in `./shop/`: catalog reads, wishlist and bag, and the checkout routes.
+export * from "./shop/shopApi";
+export * from "./shop/types";
 export type { SavedVenueRow } from "./savedVenues";
 
 // Statuses live in `./status.ts`. Re-exported so components reach them through
@@ -845,6 +849,7 @@ export async function signOut(): Promise<void> {
   cacheClear("notifications:");
   cacheClear("me:");
   cacheClear("profile:public:"); // carries your follow state
+  cacheClear("shop:me:"); // your saved items and orders
 }
 
 export async function resetPassword(email: string): Promise<{ error: Error | null }> {
