@@ -217,7 +217,18 @@ export function CreateGameModal({
   const [dateTime, setDateTime] = useState("");
   const [durationMin, setDurationMin] = useState<number>(90);
   /** Set true after the user (or prefill) explicitly chose a duration so we don't auto-overwrite on sport change. */
-  const [durationDirty, setDurationDirty] = useState(false);
+  const [durationDirty, setDurationDirtyState] = useState(false);
+  /**
+   * The same flag, readable synchronously. The prefill and the "snap to the sport's
+   * default" effect run in one pass when the form opens; the snap effect's closure
+   * still sees the old `false`, so without this it overwrote a rematch's length with
+   * the default.
+   */
+  const durationDirtyRef = useRef(false);
+  const setDurationDirty = useCallback((v: boolean) => {
+    durationDirtyRef.current = v;
+    setDurationDirtyState(v);
+  }, []);
   /** Popover date/time picker (replaces native datetime-local so we can use a "Done" label, not OS "Today"). */
   const [whenPickerOpen, setWhenPickerOpen] = useState(false);
   const [pickDate, setPickDate] = useState<Date | undefined>(undefined);
@@ -312,7 +323,7 @@ export function CreateGameModal({
   // duration to the new sport's recommended default so the chip looks right.
   useEffect(() => {
     if (!open) return;
-    if (durationDirty) return;
+    if (durationDirty || durationDirtyRef.current) return;
     setDurationMin(clampDuration(defaultDurationForSport(sport)));
   }, [sport, durationDirty, open]);
 

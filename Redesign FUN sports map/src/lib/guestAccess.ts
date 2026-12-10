@@ -26,7 +26,9 @@ export type GateAction =
   | "players"
   | "feed"
   | "profile"
-  | "follow";
+  | "follow"
+  | "save"
+  | "checkout";
 
 export function isGuest(userId: string | null | undefined): boolean {
   return !userId;
