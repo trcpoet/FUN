@@ -18,8 +18,9 @@ import { cn } from "../ui/utils";
  * same wherever it turns up.
  *
  * With `onOpen`, the card opens the game: the title is the real button (for
- * keyboards and screen readers) and a click anywhere else on the card that is not
- * another control does the same.
+ * keyboards and screen readers) and a click anywhere on the poster or the lines
+ * under it does the same. What a caller adds below (spots, actions, a comment
+ * thread) is not part of that target — reading a comment must not navigate away.
  */
 export type GameEventCardProps = {
   game: GameRow;
@@ -38,6 +39,8 @@ export type GameEventCardProps = {
   /** Whatever follows the meta rows: spots, actions, engagement. */
   children?: ReactNode;
   className?: string;
+  /** Poster shape overrides — a single-column feed wants a wider, shorter poster than a grid. */
+  posterClassName?: string;
 };
 
 export function GameEventCard({
@@ -51,6 +54,7 @@ export function GameEventCard({
   as: Heading = "h3",
   children,
   className,
+  posterClassName,
 }: GameEventCardProps) {
   const title = game.title?.trim() || "Pickup game";
   const sport = game.sport?.trim() || "Sport";
@@ -61,19 +65,20 @@ export function GameEventCard({
   const hasPoint = Number.isFinite(game.lat) && Number.isFinite(game.lng);
 
   return (
-    <article
-      className={cn("group relative flex min-w-0 flex-col gap-3", onOpen && "cursor-pointer", className)}
-      onClick={
-        onOpen
-          ? (e) => {
-              // Other controls on the card keep their own meaning.
-              const control = (e.target as Element).closest("button, a, input, textarea, select, label");
-              if (control && !control.hasAttribute("data-card-open")) return;
-              onOpen();
-            }
-          : undefined
-      }
-    >
+    <article className={cn("group relative flex min-w-0 flex-col gap-3", className)}>
+      <div
+        className={cn("flex min-w-0 flex-col gap-3", onOpen && "cursor-pointer")}
+        onClick={
+          onOpen
+            ? (e) => {
+                // Other controls on the card keep their own meaning.
+                const control = (e.target as Element).closest("button, a, input, textarea, select, label");
+                if (control && !control.hasAttribute("data-card-open")) return;
+                onOpen();
+              }
+            : undefined
+        }
+      >
       <PosterImage
         point={hasPoint ? { lat: game.lat, lng: game.lng } : null}
         snapshotSize="card"
@@ -83,6 +88,7 @@ export function GameEventCard({
           size === "compact" ? "aspect-[16/10]" : undefined,
           "transition-[filter] duration-200",
           onOpen && "group-hover:brightness-110",
+          posterClassName,
         )}
         topLeft={
           <>
@@ -133,6 +139,7 @@ export function GameEventCard({
           { key: "time", icon: Clock, label: time ?? "No set time" },
         ]}
       />
+      </div>
 
       {children}
     </article>
