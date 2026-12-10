@@ -34,6 +34,8 @@ import { getSportDef } from "../lib/sportsCatalog";
 import { prefetchChunk } from "../lib/staleChunk";
 import { useNearbyMapQueries } from "../hooks/useNearbyMapQueries";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
+import { useNoteExpiryClock } from "../hooks/useNoteExpiryClock";
+import { NOTE_LIFETIME_HOURS, withoutExpiredNotes } from "../lib/noteLifetime";
 import { useUnifiedSearch } from "../hooks/useUnifiedSearch";
 import { SEARCH_DEBOUNCE_MS } from "../lib/searchConstants";
 import type { ForwardGeocodeFeature } from "../lib/geocoding";
@@ -386,6 +388,9 @@ export default function App() {
   }, [messagesOpen]);
   const [messengerFocus, setMessengerFocus] = useState<MessengerThreadFocus | null>(null);
   const [mapNotes, setMapNotes] = useState<MapNoteRow[]>([]);
+  // A note leaves the map 72 hours after it was posted, even if nothing refetches.
+  const noteClockMs = useNoteExpiryClock(mapNotes.map((n) => n.created_at));
+  const liveMapNotes = withoutExpiredNotes(mapNotes, noteClockMs);
   const [activeMapNote, setActiveMapNote] = useState<MapNoteRow | null>(null);
   /**
    * Stable across renders because MapboxMap lists it in the dependency array of
@@ -515,7 +520,7 @@ export default function App() {
     const params = new URLSearchParams(location.search);
     const nid = params.get("focusNoteId");
     if (!nid) return;
-    const note = mapNotes.find((n) => n.id === nid);
+    const note = liveMapNotes.find((n) => n.id === nid);
     if (!note) {
       if (noteLookupRef.current === nid) return;
       noteLookupRef.current = nid;
@@ -524,7 +529,9 @@ export default function App() {
       void fetchNoteById(nid, realUserCoordsRef.current).then((r) => {
         noteLookupRef.current = null;
         if (r.error || !r.data) {
-          toast("That note isn't on the map anymore", { description: "Its author may have removed it." });
+          toast("That note isn't on the map anymore", {
+            description: `Notes last ${NOTE_LIFETIME_HOURS} hours, and their author can remove one sooner.`,
+          });
           params.delete("focusNoteId");
           navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
           return;
@@ -547,7 +554,7 @@ export default function App() {
     setActiveMapNote(note);
     params.delete("focusNoteId");
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
-  }, [mapNotes, location.pathname, location.search, navigate, refetchNotes]);
+  }, [liveMapNotes, location.pathname, location.search, navigate, refetchNotes]);
 
   // Deep link from a shop product ("Find a basketball game near you") → the map focused
   // on that sport, exactly as if it had been picked in the map search. Unknown ids are
@@ -1167,7 +1174,7 @@ export default function App() {
         <MapboxMap
           userCoords={effectiveUserCoords}
           games={mapGames}
-          notes={mapNotes}
+          notes={liveMapNotes}
           onOpenNoteThread={handleOpenNoteThread}
           nearbyProfiles={nearbyProfiles ?? EMPTY_PROFILES}
           selectedGameId={selectedGame?.id ?? null}

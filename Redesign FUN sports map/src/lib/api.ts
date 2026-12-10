@@ -11,6 +11,7 @@ import { applyVenueOverrides } from "./venueEditFields";
 import { isMissingRpc } from "./rpcErrors";
 import { retryTransient } from "./retryTransient";
 import { isGuestSession, pickReadRpc } from "./guestRpc";
+import { NOTE_LIFETIME_HOURS } from "./noteLifetime";
 import { subscribeWithRetry } from "./realtimeRetry";
 import { parseAthleteProfile, type AthleteProfilePayload } from "./athleteProfile";
 import { parseGender, type Gender } from "./gamePreferenceOptions";
@@ -208,6 +209,10 @@ export async function addNoteComment(params: {
         `Map Notes comments are not deployed yet. Run ${MAP_NOTES_MIGRATION} in the Supabase SQL Editor, then NOTIFY pgrst, 'reload schema'.`
       ),
     };
+  }
+  if (error && /note_not_found/.test(error.message)) {
+    // One answer for "expired", "removed" and "not yours to see" — the RPC won't say which.
+    return { data: null, error: new Error(`This note is gone. Notes last ${NOTE_LIFETIME_HOURS} hours.`) };
   }
   return { data: (data as MapNoteCommentRow) ?? null, error: error ? new Error(error.message) : null };
 }

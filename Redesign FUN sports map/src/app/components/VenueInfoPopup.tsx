@@ -61,6 +61,7 @@ import { gameViewerRole } from "../lib/gameViewerRole";
 import { PlacePanel, PanelBarButton } from "./place/PlacePanel";
 import { MetaLine } from "./cards/MetaLine";
 import { DetailSection } from "./cards/DetailRow";
+import { NoteTimeLeft } from "./NoteTimeLeft";
 
 /**
  * A venue, in the place panel: full screen on a phone, the left half of the
@@ -1027,6 +1028,7 @@ export function VenueInfoPopup({
                       <span>{noteVisibilityLabel(note.visibility)}</span>
                       <span aria-hidden className="text-slate-700">·</span>
                       <span>{noteCreatedLabel(note.created_at)}</span>
+                      <NoteTimeLeft createdAt={note.created_at} separator="flex" separatorClassName="text-slate-700" />
                       {note.comment_count ? (
                         <>
                           <span aria-hidden className="text-slate-700">·</span>

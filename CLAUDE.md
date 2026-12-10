@@ -181,6 +181,14 @@ account at the moment it is tapped, and returns the person to what they tapped.
 - Stripe is called over REST from Edge (`server/lib/stripe.ts`), API version pinned. Keep test
   keys until the Terms of Sale (`src/lib/legal.ts`) and company details are real.
 
+### Map notes last 72 hours
+A map note disappears 72 hours after it is posted; posts, comments and reviews last. The rule
+is `map_note_lifetime()` in SQL (`supabase/migrations/20261210140000_*`), and every note read
+checks it — the `map_notes` read policy, plus each SECURITY DEFINER function that reads notes
+and so bypasses RLS. A new note read must check it too. `NOTE_LIFETIME_HOURS` in
+`src/lib/noteLifetime.ts` mirrors it so an open map and cached feeds drop a note on time.
+Expired notes are hidden, not deleted.
+
 ### Centralized API Rule
 **Never call `supabase` directly from components.** All data operations go through `src/lib/api.ts`. This:
 - Keeps permissions logic in one place

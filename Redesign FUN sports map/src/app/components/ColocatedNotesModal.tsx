@@ -4,6 +4,7 @@ import type { MapNoteRow } from "../../lib/supabase";
 import { haversineDistanceMeters } from "../lib/gamesAtVenue";
 import { noteCreatedLabel, noteVisibilityIcon, noteVisibilityLabel } from "../lib/noteVisibility";
 import { useModalA11y } from "../../hooks/useModalA11y";
+import { NoteTimeLeft } from "./NoteTimeLeft";
 
 type ColocatedNotesModalProps = {
   notes: MapNoteRow[];
@@ -113,6 +114,7 @@ export function ColocatedNotesModal({
                         {label}
                         <span aria-hidden>·</span>
                         {noteCreatedLabel(note.created_at)}
+                        <NoteTimeLeft createdAt={note.created_at} separator="flex" />
                         {comments > 0 ? (
                           <>
                             <span aria-hidden>·</span>

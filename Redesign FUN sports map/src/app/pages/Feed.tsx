@@ -43,6 +43,8 @@ import { useIdleReady } from "../../hooks/useIdleReady";
 import { prefetchChunk } from "../../lib/staleChunk";
 import { prefetchPublicProfile } from "../../lib/profileQueries";
 import { useQuery } from "../../hooks/useCachedQuery";
+import { useNoteExpiryClock } from "../../hooks/useNoteExpiryClock";
+import { withoutExpiredFeedNotes } from "../../lib/noteLifetime";
 import type { GameRow } from "../../lib/supabase";
 import { AVAILABILITY_OPTIONS } from "../../lib/athleteProfile";
 import {
@@ -268,8 +270,14 @@ export default function Feed() {
   const unifiedQuery = useQuery(coords ? feedQueries.unified(userId, coords) : null, FEED_TTL_MS);
   const live = useQuery(coords ? feedQueries.live(userId, coords) : null, FEED_TTL_MS);
   const mediaPosts = media.data ?? EMPTY;
-  const unified = unifiedQuery.data ?? EMPTY;
-  const liveItems = live.data ?? EMPTY;
+  // A note leaves the feed 72 hours after it was posted, even one painted from cache.
+  const unifiedRaw = unifiedQuery.data ?? EMPTY;
+  const liveRaw = live.data ?? EMPTY;
+  const noteClockMs = useNoteExpiryClock(
+    [...unifiedRaw, ...liveRaw].filter((it) => it.kind === "note").map((it) => it.created_at),
+  );
+  const unified = withoutExpiredFeedNotes(unifiedRaw, noteClockMs);
+  const liveItems = withoutExpiredFeedNotes(liveRaw, noteClockMs);
   /** Nothing to show yet: a fetch is out, or the position it needs is still coming. */
   const unifiedLoading = coords ? unifiedQuery.loading : locating;
   const liveLoading = coords ? live.loading : locating;

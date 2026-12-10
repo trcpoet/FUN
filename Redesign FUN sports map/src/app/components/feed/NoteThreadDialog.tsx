@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, MapPin, MessageCircle, Send, Trash2 } from "lucide-react";
+import { Hourglass, Loader2, MapPin, MessageCircle, Send, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +25,8 @@ import { LikeButton } from "./LikeButton";
 import { MessageList } from "../chat/MessageList";
 import { noteCommentToChat } from "../chat/messageTypes";
 import { NoteCommentLikeButton } from "./NoteCommentLikeButton";
+import { useSharedNow } from "../../../hooks/useSharedNow";
+import { NOTE_LIFETIME_HOURS, isNoteExpired, noteTimeLeftLabel } from "../../../lib/noteLifetime";
 
 /** `add_note_comment` slices the body at this length server-side (see api.ts). */
 const COMMENT_MAX = 2000;
@@ -133,6 +135,10 @@ export function NoteThreadDialog({
 
   const placeLabel = note.place_name?.trim() || "Pinned to this location";
   const createdLabel = noteCreatedLabel(note.created_at);
+  // Notes last 72 hours; say how long this one has, and stop replies once it's gone.
+  const nowMs = useSharedNow(60_000);
+  const timeLeftLabel = noteTimeLeftLabel(note.created_at, nowMs);
+  const expired = isNoteExpired(note.created_at, nowMs);
   const visibilityLabel = noteVisibilityLabel(note.visibility);
   const VisibilityIcon = noteVisibilityIcon(note.visibility);
 
@@ -266,12 +272,18 @@ export function NoteThreadDialog({
                 <span aria-hidden>·</span>
                 {createdLabel}
               </p>
+              {timeLeftLabel ? (
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                  <Hourglass className="size-3 shrink-0 text-primary/80" aria-hidden />
+                  {timeLeftLabel}
+                </p>
+              ) : null}
             </div>
           </div>
         </div>
 
         <DialogDescription className="sr-only">
-          {`${visibilityLabel} map note at ${placeLabel}, posted ${createdLabel}.`}
+          {`${visibilityLabel} map note at ${placeLabel}, posted ${createdLabel}.${timeLeftLabel ? ` ${timeLeftLabel}.` : ""}`}
         </DialogDescription>
 
         <div className="shrink-0 px-4 pb-3">
@@ -389,6 +401,10 @@ export function NoteThreadDialog({
             >
               Create an account to reply
             </button>
+          ) : expired ? (
+            <p className="flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-slate-300">
+              This note is gone. Notes last {NOTE_LIFETIME_HOURS} hours.
+            </p>
           ) : (
           <div className="flex items-end gap-2">
             <textarea
@@ -424,7 +440,7 @@ export function NoteThreadDialog({
             </button>
           </div>
           )}
-          {!isGuest && remaining <= 200 ? (
+          {!isGuest && !expired && remaining <= 200 ? (
             <p className="mt-1 text-right text-[10px] tabular-nums text-slate-500">
               {remaining} left
             </p>

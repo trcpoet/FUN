@@ -79,6 +79,8 @@ import {
   type PendingMessage,
 } from "./chat/messageTypes";
 import { useChatTrust, type ChatTrust } from "../../hooks/useChatTrust";
+import { useNoteExpiryClock } from "../../hooks/useNoteExpiryClock";
+import { withoutExpiredNotes } from "../../lib/noteLifetime";
 import { NoteCommentLikeButton } from "./feed/NoteCommentLikeButton";
 import { GameActionBar } from "./game/GameActionBar";
 import { gameViewerRole } from "../lib/gameViewerRole";
@@ -418,6 +420,9 @@ export function GameMessengerSheet({
   const [dmMessagesLoading, setDmMessagesLoading] = useState(false);
   // Map-notes Inbox + per-note thread state.
   const [noteInbox, setNoteInbox] = useState<NoteInboxRow[]>([]);
+  // A note's thread leaves the inbox when the note does (72 hours after it was posted).
+  const noteClockMs = useNoteExpiryClock(noteInbox.map((r) => r.created_at));
+  const liveNoteInbox = withoutExpiredNotes(noteInbox, noteClockMs);
   const [noteInboxLoading, setNoteInboxLoading] = useState(false);
   /** Segmented Notes inbox: my own notes vs notes I've commented in. */
   const [notesView, setNotesView] = useState<"mine" | "commented">("mine");
@@ -1838,8 +1843,8 @@ export function GameMessengerSheet({
                   <Loader2 className="w-8 h-8 animate-spin opacity-60" />
                 </div>
               ) : (() => {
-                const myNotes = noteInbox.filter((r) => r.is_author);
-                const commentedNotes = noteInbox.filter((r) => !r.is_author);
+                const myNotes = liveNoteInbox.filter((r) => r.is_author);
+                const commentedNotes = liveNoteInbox.filter((r) => !r.is_author);
                 const filtered = notesView === "mine" ? myNotes : commentedNotes;
                 const renderNoteRow = (row: NoteInboxRow) => {
                     const unreadCount = unread.countFor("note", row.id);
