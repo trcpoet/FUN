@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-10T09:40:01.102Z
+-- Generated: 2026-12-10T17:11:54.263Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -580,6 +580,23 @@ create table if not exists public.venue_coverage (
   import_version integer default 0 not null
 );
 
+create table if not exists public.venue_edit_suggestions (
+  id uuid default gen_random_uuid() not null,
+  venue_id text not null,
+  field text not null,
+  value text not null,
+  user_id uuid default auth.uid() not null,
+  created_at timestamp with time zone default now() not null
+);
+
+create table if not exists public.venue_overrides (
+  venue_id text not null,
+  field text not null,
+  value text not null,
+  supporters integer not null,
+  updated_at timestamp with time zone default now() not null
+);
+
 create table if not exists public.venue_photo_reports (
   photo_id uuid not null,
   user_id uuid not null,
@@ -726,6 +743,10 @@ alter table public.venue_comments add constraint venue_comments_pkey PRIMARY KEY
 
 alter table public.venue_coverage add constraint venue_coverage_pkey PRIMARY KEY (tile_x, tile_y);
 
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_pkey PRIMARY KEY (id);
+
+alter table public.venue_overrides add constraint venue_overrides_pkey PRIMARY KEY (venue_id, field);
+
 alter table public.venue_photo_reports add constraint venue_photo_reports_pkey PRIMARY KEY (photo_id, user_id);
 
 alter table public.venue_photos add constraint venue_photos_pkey PRIMARY KEY (id);
@@ -759,6 +780,8 @@ alter table public.shop_variants add constraint shop_variants_colorway_id_size_k
 alter table public.shop_variants add constraint shop_variants_sku_key UNIQUE (sku);
 
 alter table public.user_badges add constraint user_badges_user_id_badge_id_key UNIQUE (user_id, badge_id);
+
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_venue_id_field_user_id_key UNIQUE (venue_id, field, user_id);
 
 alter table public.venue_photos add constraint venue_photos_storage_path_key UNIQUE (storage_path);
 
@@ -857,6 +880,14 @@ alter table public.user_follows add constraint user_follows_status_check CHECK (
 alter table public.user_push_tokens add constraint user_push_tokens_platform_check CHECK ((platform = ANY (ARRAY['ios'::text, 'android'::text, 'web'::text])));
 
 alter table public.venue_comments add constraint venue_comments_body_len CHECK ((length(body) <= 2000));
+
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_field_check CHECK ((field = ANY (ARRAY['name'::text, 'sport'::text, 'surface'::text, 'lit'::text, 'opening_hours'::text, 'website'::text])));
+
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_value_check CHECK (((char_length(value) >= 1) AND (char_length(value) <= 200)));
+
+alter table public.venue_overrides add constraint venue_overrides_field_check CHECK ((field = ANY (ARRAY['name'::text, 'sport'::text, 'surface'::text, 'lit'::text, 'opening_hours'::text, 'website'::text])));
+
+alter table public.venue_overrides add constraint venue_overrides_supporters_check CHECK ((supporters >= 2));
 
 alter table public.venue_photo_reports add constraint venue_photo_reports_reason_valid CHECK ((reason = ANY (ARRAY['not_this_place'::text, 'offensive'::text, 'spam'::text, 'private'::text, 'other'::text])));
 
@@ -1029,6 +1060,12 @@ alter table public.venue_comment_likes add constraint venue_comment_likes_user_i
 alter table public.venue_comments add constraint venue_comments_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.venue_comments add constraint venue_comments_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
+
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
+
+alter table public.venue_overrides add constraint venue_overrides_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
 
 alter table public.venue_photo_reports add constraint venue_photo_reports_photo_id_fkey FOREIGN KEY (photo_id) REFERENCES venue_photos(id) ON DELETE CASCADE;
 
@@ -1211,6 +1248,10 @@ CREATE INDEX IF NOT EXISTS venue_comments_user_id_idx ON public.venue_comments U
 CREATE INDEX IF NOT EXISTS venue_comments_venue_created_idx ON public.venue_comments USING btree (venue_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS venue_coverage_tile_idx ON public.venue_coverage USING btree (tile_x, tile_y, warmed_at);
+
+CREATE INDEX IF NOT EXISTS venue_edit_suggestions_user_created_idx ON public.venue_edit_suggestions USING btree (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS venue_edit_suggestions_venue_field_idx ON public.venue_edit_suggestions USING btree (venue_id, field);
 
 CREATE INDEX IF NOT EXISTS venue_photo_reports_user_id_idx ON public.venue_photo_reports USING btree (user_id);
 
@@ -4454,6 +4495,26 @@ AS $function$
   offset greatest(0, coalesce(p_offset, 0));
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_venue_suggestions(p_venue_id text)
+ RETURNS TABLE(field text, value text, supporters integer, mine boolean, shown boolean)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select s.field,
+         s.value,
+         count(*)::int as supporters,
+         bool_or(s.user_id = auth.uid()) as mine,
+         exists (
+           select 1 from public.venue_overrides o
+            where o.venue_id = s.venue_id and o.field = s.field and o.value = s.value
+         ) as shown
+    from public.venue_edit_suggestions s
+   where s.venue_id = p_venue_id
+   group by s.venue_id, s.field, s.value
+   order by s.field, count(*) desc, max(s.created_at) desc;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer DEFAULT 1000)
  RETURNS TABLE(id text, lat double precision, lng double precision, name text, sport text, leisure text, osm_type text, osm_id bigint, access text)
  LANGUAGE sql
@@ -4464,26 +4525,44 @@ AS $function$
     select
       (p_min_lat + p_max_lat) / 2.0 as clat,
       (p_min_lng + p_max_lng) / 2.0 as clng
+  ),
+  picked as (
+    select
+      v.id, v.lat, v.lng, v.name, v.sport, v.leisure, v.osm_type, v.osm_id, v.access,
+      ((v.lng - a.clng) * cos(radians(a.clat))) ^ 2 + (v.lat - a.clat) ^ 2 as d2
+    from public.osm_sports_venues v, anchor a
+    where v.lat between p_min_lat and p_max_lat
+      and v.lng between p_min_lng and p_max_lng
+      -- Rule 1: the venue says the public is not welcome. Trust it.
+      and coalesce(lower(btrim(v.access)) not in ('private', 'no'), true)
+      -- Rule 2: an unnamed pool claiming no access is somebody's back garden.
+      and not coalesce(
+        lower(btrim(v.leisure)) = 'swimming_pool'
+        and btrim(coalesce(v.name, '')) = ''
+        and (
+          v.access is null
+          or lower(btrim(v.access)) not in
+               ('yes', 'public', 'permissive', 'customers', 'members', 'membership', 'permit')
+        ),
+        false
+      )
+    order by d2
+    limit greatest(1, least(coalesce(p_limit, 1000), 5000))
   )
   select
-    v.id, v.lat, v.lng, v.name, v.sport, v.leisure, v.osm_type, v.osm_id, v.access
-  from public.osm_sports_venues v, anchor a
-  where v.lat between p_min_lat and p_max_lat
-    and v.lng between p_min_lng and p_max_lng
-    and coalesce(lower(btrim(v.access)) not in ('private', 'no'), true)
-    and not coalesce(
-      lower(btrim(v.leisure)) = 'swimming_pool'
-      and btrim(coalesce(v.name, '')) = ''
-      and (
-        v.access is null
-        or lower(btrim(v.access)) not in
-             ('yes', 'public', 'permissive', 'customers', 'members', 'membership', 'permit')
-      ),
-      false
-    )
-  order by
-    ((v.lng - a.clng) * cos(radians(a.clat))) ^ 2 + (v.lat - a.clat) ^ 2
-  limit greatest(1, least(coalesce(p_limit, 1000), 5000));
+    p.id, p.lat, p.lng,
+    coalesce(o.name, p.name) as name,
+    coalesce(o.sport, p.sport) as sport,
+    p.leisure, p.osm_type, p.osm_id, p.access
+  from picked p
+  left join lateral (
+    select
+      max(vo.value) filter (where vo.field = 'name')  as name,
+      max(vo.value) filter (where vo.field = 'sport') as sport
+    from public.venue_overrides vo
+    where vo.venue_id = p.id
+  ) o on true
+  order by p.d2;
 $function$;
 
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -4909,6 +4988,75 @@ begin
    where thread_kind = p_kind and thread_id = p_thread_id and user_id = v_uid;
   return v_out;
 end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.normalize_venue_edit_value(p_field text, p_value text)
+ RETURNS text
+ LANGUAGE plpgsql
+ IMMUTABLE
+ SET search_path TO 'public'
+AS $function$
+declare
+  v text := regexp_replace(btrim(coalesce(p_value, '')), '\s+', ' ', 'g');
+  tokens text[];
+  t text;
+  out_tokens text[] := '{}';
+begin
+  if p_field = 'name' then
+    if char_length(v) < 2 or char_length(v) > 80 then
+      raise exception 'invalid_value' using errcode = '22023', hint = 'A name is 2 to 80 characters';
+    end if;
+    return v;
+
+  elsif p_field = 'sport' then
+    tokens := regexp_split_to_array(lower(v), '\s*[;,]\s*');
+    foreach t in array tokens loop
+      t := replace(btrim(t), ' ', '_');
+      continue when t = '';
+      if t !~ '^[a-z][a-z0-9_]{1,39}$' then
+        raise exception 'invalid_value' using errcode = '22023', hint = 'Sports are names like basketball or table_tennis';
+      end if;
+      if not (t = any (out_tokens)) then
+        out_tokens := out_tokens || t;
+      end if;
+    end loop;
+    if array_length(out_tokens, 1) is null or array_length(out_tokens, 1) > 4 then
+      raise exception 'invalid_value' using errcode = '22023', hint = 'Pick between 1 and 4 sports';
+    end if;
+    return array_to_string(out_tokens, ';');
+
+  elsif p_field = 'surface' then
+    v := replace(lower(v), ' ', '_');
+    if v not in ('asphalt', 'concrete', 'acrylic', 'grass', 'artificial_turf', 'clay', 'sand',
+                 'wood', 'tartan', 'rubber', 'dirt', 'gravel', 'paving_stones') then
+      raise exception 'invalid_value' using errcode = '22023', hint = 'Pick a surface from the list';
+    end if;
+    return v;
+
+  elsif p_field = 'lit' then
+    v := lower(v);
+    if v in ('yes', 'lit', 'true') then return 'yes'; end if;
+    if v in ('no', 'unlit', 'false') then return 'no'; end if;
+    raise exception 'invalid_value' using errcode = '22023', hint = 'Lights are yes or no';
+
+  elsif p_field = 'opening_hours' then
+    if char_length(v) < 2 or char_length(v) > 120 then
+      raise exception 'invalid_value' using errcode = '22023', hint = 'Hours are 2 to 120 characters';
+    end if;
+    return v;
+
+  elsif p_field = 'website' then
+    if v !~* '^https?://' then
+      v := 'https://' || v;
+    end if;
+    if char_length(v) > 200 or v !~* '^https?://[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]+)?(/[^\s]*)?$' then
+      raise exception 'invalid_value' using errcode = '22023', hint = 'That does not look like a web address';
+    end if;
+    return v;
+  end if;
+
+  raise exception 'invalid_field' using errcode = '22023';
+end
 $function$;
 
 CREATE OR REPLACE FUNCTION public.prune_push_token(p_token text)
@@ -5770,6 +5918,42 @@ begin
 end;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.suggest_venue_edit(p_venue_id text, p_field text, p_value text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := auth.uid();
+  v_value text;
+  v_recent int;
+begin
+  if v_uid is null then
+    raise exception 'not_signed_in' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.osm_sports_venues where id = p_venue_id) then
+    raise exception 'venue_not_found' using errcode = 'P0002';
+  end if;
+
+  v_value := public.normalize_venue_edit_value(p_field, p_value);
+
+  select count(*) into v_recent
+    from public.venue_edit_suggestions
+   where user_id = v_uid and created_at > now() - interval '1 day';
+  if v_recent >= 30 then
+    raise exception 'too_many_suggestions' using errcode = '54000', hint = 'That is 30 suggestions today — try again tomorrow';
+  end if;
+
+  insert into public.venue_edit_suggestions (venue_id, field, value, user_id)
+  values (p_venue_id, p_field, v_value, v_uid)
+  on conflict (venue_id, field, user_id) do update
+    set value = excluded.value,
+        created_at = now()
+    where public.venue_edit_suggestions.value is distinct from excluded.value;
+end
+$function$;
+
 CREATE OR REPLACE FUNCTION public.toggle_game_comment_like(p_comment_id uuid)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -6060,6 +6244,24 @@ begin
   return NEW;
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.trg_venue_edit_suggestions_recompute()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if tg_op in ('INSERT', 'UPDATE') then
+    perform public.venue_overrides_recompute(new.venue_id, new.field);
+  end if;
+  if tg_op = 'DELETE'
+     or (tg_op = 'UPDATE' and (old.venue_id, old.field) is distinct from (new.venue_id, new.field)) then
+    perform public.venue_overrides_recompute(old.venue_id, old.field);
+  end if;
+  return null;
+end
+$function$;
+
 CREATE OR REPLACE FUNCTION public.trg_venue_photo_report_applied()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -6107,6 +6309,156 @@ begin
 exception when others then
   return jsonb_build_object('success', false, 'error', SQLERRM);
 end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.update_game(p_game_id uuid, p_title text, p_description text, p_starts_at timestamp with time zone, p_duration_minutes integer, p_spots_needed integer, p_visibility text, p_requirements jsonb, p_location_label text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := auth.uid();
+  g public.games%rowtype;
+  v_players int;
+  v_dur int;
+  v_vis text;
+  v_spots int;
+  v_starts timestamptz;
+  v_label text;
+  v_title text;
+  v_changed text[] := '{}';
+  v_free int;
+begin
+  if v_uid is null then
+    raise exception 'not_signed_in' using errcode = '42501';
+  end if;
+
+  select * into g from public.games where id = p_game_id for update;
+  if not found then
+    raise exception 'game_not_found' using errcode = 'P0002';
+  end if;
+  if g.created_by is distinct from v_uid then
+    raise exception 'not_host' using errcode = '42501', hint = 'Only the host can edit this game';
+  end if;
+  if g.status in ('completed', 'cancelled') or g.ended_at is not null then
+    raise exception 'game_ended' using errcode = '22023', hint = 'A finished game cannot be edited';
+  end if;
+
+  v_dur := coalesce(p_duration_minutes, g.duration_minutes, 90);
+  if v_dur < 15 or v_dur > 480 then
+    raise exception 'duration_out_of_range'
+      using errcode = '22023', hint = 'duration_minutes must be between 15 and 480';
+  end if;
+
+  v_vis := coalesce(nullif(trim(p_visibility), ''), g.visibility, 'public');
+  if v_vis not in ('public', 'friends_only', 'invite_only') then
+    raise exception 'invalid_visibility' using errcode = '22023';
+  end if;
+
+  if g.status = 'live' then
+    v_starts := g.starts_at;
+  else
+    v_starts := coalesce(p_starts_at, g.starts_at);
+    if v_starts is distinct from g.starts_at and v_starts < now() then
+      raise exception 'start_in_past' using errcode = '22023', hint = 'Pick a start time in the future';
+    end if;
+  end if;
+
+  -- A real spot is the host or a confirmed player; the waitlist does not count.
+  select count(*) into v_players
+    from public.game_participants
+   where game_id = g.id and role <> 'substitute';
+
+  v_spots := coalesce(p_spots_needed, g.spots_needed);
+  if v_spots < 2 then
+    raise exception 'spots_out_of_range' using errcode = '22023', hint = 'A game needs at least 2 spots';
+  end if;
+  if v_spots < v_players then
+    raise exception 'spots_below_players'
+      using errcode = '22023',
+            hint = format('%s players are already in, so the game needs at least %s spots', v_players, v_players);
+  end if;
+
+  v_title := coalesce(nullif(trim(p_title), ''), g.title);
+  -- An empty name keeps the old one; the name is not optional once a game has players.
+  v_label := coalesce(nullif(trim(coalesce(p_location_label, '')), ''), g.location_label);
+
+  if v_starts is distinct from g.starts_at then v_changed := v_changed || 'time'::text; end if;
+  if v_dur is distinct from g.duration_minutes then v_changed := v_changed || 'duration'::text; end if;
+  if v_label is distinct from g.location_label then v_changed := v_changed || 'place'::text; end if;
+
+  update public.games
+     set title          = v_title,
+         description    = nullif(trim(coalesce(p_description, '')), ''),
+         spots_needed   = v_spots,
+         visibility     = v_vis,
+         requirements   = coalesce(p_requirements, g.requirements),
+         location_label = v_label,
+         updated_at     = now()
+   where id = g.id;
+
+  if g.status = 'live' then
+    if v_dur is distinct from g.duration_minutes then
+      -- Written together with ends_at, which the trigger then leaves alone.
+      update public.games
+         set duration_minutes = v_dur,
+             ends_at          = coalesce(g.live_started_at, now()) + make_interval(mins => v_dur)
+       where id = g.id;
+    end if;
+  elsif v_starts is distinct from g.starts_at or v_dur is distinct from g.duration_minutes then
+    -- The trigger recomputes ends_at from these.
+    update public.games
+       set starts_at = v_starts,
+           duration_minutes = v_dur
+     where id = g.id;
+  end if;
+
+  -- More room: the longest-waiting substitutes take it, as `leave_game` would give it.
+  if v_spots > g.spots_needed then
+    v_free := v_spots - v_players;
+    if v_free > 0 then
+      update public.game_participants gp
+         set role = 'player'
+        from (
+          select user_id
+            from public.game_participants
+           where game_id = g.id and role = 'substitute'
+           order by joined_at asc nulls last
+           limit v_free
+        ) nxt
+       where gp.game_id = g.id and gp.user_id = nxt.user_id;
+    end if;
+  end if;
+
+  if g.status in ('open', 'full') then
+    select count(*) into v_players
+      from public.game_participants
+     where game_id = g.id and role <> 'substitute';
+    update public.games
+       set status = case when v_players >= v_spots then 'full' else 'open' end
+     where id = g.id
+       and status is distinct from (case when v_players >= v_spots then 'full' else 'open' end);
+  end if;
+
+  -- Everyone else who is in hears about a new time, length or place.
+  if coalesce(array_length(v_changed, 1), 0) > 0 then
+    perform public.enqueue_notification(
+      gp.user_id,
+      'game_updated',
+      jsonb_build_object(
+        'game_id', g.id,
+        'title', v_title,
+        'starts_at', v_starts,
+        'duration_minutes', v_dur,
+        'location_label', v_label,
+        'changed', to_jsonb(v_changed)
+      )
+    )
+    from public.game_participants gp
+    where gp.game_id = g.id and gp.user_id <> v_uid;
+  end if;
+end
 $function$;
 
 CREATE OR REPLACE FUNCTION public.update_my_location(p_lat double precision, p_lng double precision)
@@ -6228,6 +6580,39 @@ begin
   return v_row;
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.venue_overrides_recompute(p_venue_id text, p_field text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_value text;
+  v_supporters int;
+begin
+  select s.value, count(*)::int
+    into v_value, v_supporters
+    from public.venue_edit_suggestions s
+   where s.venue_id = p_venue_id and s.field = p_field
+   group by s.value
+   order by count(*) desc, max(s.created_at) desc
+   limit 1;
+
+  if v_value is null or v_supporters < 2 then
+    delete from public.venue_overrides where venue_id = p_venue_id and field = p_field;
+  else
+    insert into public.venue_overrides (venue_id, field, value, supporters, updated_at)
+    values (p_venue_id, p_field, v_value, v_supporters, now())
+    on conflict (venue_id, field) do update
+      set value = excluded.value,
+          supporters = excluded.supporters,
+          updated_at = excluded.updated_at
+      where public.venue_overrides.value is distinct from excluded.value
+         or public.venue_overrides.supporters is distinct from excluded.supporters;
+  end if;
+end
+$function$;
+
 CREATE OR REPLACE FUNCTION public.viewer_is_dm_thread_member(p_thread_id uuid)
  RETURNS boolean
  LANGUAGE sql
@@ -6271,6 +6656,23 @@ begin
     set choice = excluded.choice, updated_at = now();
 end $function$;
 
+CREATE OR REPLACE FUNCTION public.withdraw_venue_edit(p_venue_id text, p_field text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'not_signed_in' using errcode = '42501';
+  end if;
+  delete from public.venue_edit_suggestions
+   where venue_id = p_venue_id and field = p_field and user_id = v_uid;
+end
+$function$;
+
 -- ======================================================================
 -- Triggers
 -- ======================================================================
@@ -6304,6 +6706,8 @@ CREATE TRIGGER map_notes_notify_nearby_insert AFTER INSERT ON public.map_notes F
 CREATE TRIGGER spatial_ref_sys_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.spatial_ref_sys FOR EACH STATEMENT EXECUTE FUNCTION spatial_ref_sys_read_only();
 
 CREATE TRIGGER user_follows_notify_followed AFTER INSERT ON public.user_follows FOR EACH ROW EXECUTE FUNCTION trg_notify_on_follow();
+
+CREATE TRIGGER venue_edit_suggestions_recompute AFTER INSERT OR DELETE OR UPDATE ON public.venue_edit_suggestions FOR EACH ROW EXECUTE FUNCTION trg_venue_edit_suggestions_recompute();
 
 CREATE TRIGGER venue_photo_reports_apply AFTER INSERT ON public.venue_photo_reports FOR EACH ROW EXECUTE FUNCTION trg_venue_photo_report_applied();
 
@@ -6422,6 +6826,10 @@ alter table public.venue_comment_likes enable row level security;
 alter table public.venue_comments enable row level security;
 
 alter table public.venue_coverage enable row level security;
+
+alter table public.venue_edit_suggestions enable row level security;
+
+alter table public.venue_overrides enable row level security;
 
 alter table public.venue_photo_reports enable row level security;
 
@@ -6739,6 +7147,10 @@ create policy "venue_comments: read all" on public.venue_comments as PERMISSIVE 
 
 create policy venue_coverage_public_read on public.venue_coverage as PERMISSIVE for SELECT to anon, authenticated using (true);
 
+create policy "venue_edit_suggestions: read own" on public.venue_edit_suggestions as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "venue_overrides: public read" on public.venue_overrides as PERMISSIVE for SELECT to anon, authenticated using (true);
+
 create policy "venue_photo_reports: insert own" on public.venue_photo_reports as PERMISSIVE for INSERT to authenticated with check ((( SELECT auth.uid() AS uid) = user_id));
 
 create policy "venue_photo_reports: read own" on public.venue_photo_reports as PERMISSIVE for SELECT to authenticated using ((( SELECT auth.uid() AS uid) = user_id));
@@ -6815,7 +7227,7 @@ comment on function public.get_suggested_games(p_lat double precision, p_lng dou
 
 comment on function public.get_unified_feed(p_lat double precision, p_lng double precision, p_map_radius_km double precision, p_limit integer) is 'One feed of notes, games and statuses near a point, newest first. The `game` jsonb column carries everything a joinable game card renders (schedule, status, spots, venue, whether you are already in); notes and statuses leave it null. Games respect the same gender and TTL rules as the map.';
 
-comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded. Projection is deliberately the nine columns the map draws with — the venue card reads the rest one row at a time through fetchVenueById. Do not widen it: every column here is multiplied by up to 1000 pins on every map load.';
+comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded, name and sport preferring a value members agreed on (venue_overrides). Projection is deliberately the nine columns the map draws with — do not widen it.';
 
 comment on function public.shop_merge_wishlist(p_ids uuid[]) is 'Fold a guest''s on-device saves (newest first, at most 100) into the caller''s wishlist at sign-in. Returns rows added.';
 
@@ -7232,6 +7644,20 @@ grant delete, insert, maintain, references, select, trigger, truncate, update on
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_coverage to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_coverage to service_role;
+
+revoke all on table public.venue_edit_suggestions from public, anon, authenticated, service_role;
+
+grant select on table public.venue_edit_suggestions to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_edit_suggestions to service_role;
+
+revoke all on table public.venue_overrides from public, anon, authenticated, service_role;
+
+grant select on table public.venue_overrides to anon;
+
+grant select on table public.venue_overrides to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_overrides to service_role;
 
 revoke all on table public.venue_photo_reports from public, anon, authenticated, service_role;
 
@@ -7869,6 +8295,12 @@ grant execute on function public.get_venue_reviews(p_venue_id text, p_limit inte
 
 grant execute on function public.get_venue_reviews(p_venue_id text, p_limit integer, p_offset integer) to service_role;
 
+revoke all on function public.get_venue_suggestions(p_venue_id text) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_venue_suggestions(p_venue_id text) to authenticated;
+
+grant execute on function public.get_venue_suggestions(p_venue_id text) to service_role;
+
 revoke all on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) from public, anon, authenticated, service_role;
 
 grant execute on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) to anon;
@@ -7962,6 +8394,12 @@ revoke all on function public.mark_thread_read(p_kind text, p_thread_id uuid, p_
 grant execute on function public.mark_thread_read(p_kind text, p_thread_id uuid, p_at timestamp with time zone) to authenticated;
 
 grant execute on function public.mark_thread_read(p_kind text, p_thread_id uuid, p_at timestamp with time zone) to service_role;
+
+revoke all on function public.normalize_venue_edit_value(p_field text, p_value text) from public, anon, authenticated, service_role;
+
+grant execute on function public.normalize_venue_edit_value(p_field text, p_value text) to authenticated;
+
+grant execute on function public.normalize_venue_edit_value(p_field text, p_value text) to service_role;
 
 revoke all on function public.prune_push_token(p_token text) from public, anon, authenticated, service_role;
 
@@ -8091,6 +8529,12 @@ grant execute on function public.start_game(p_game_id uuid) to authenticated;
 
 grant execute on function public.start_game(p_game_id uuid) to service_role;
 
+revoke all on function public.suggest_venue_edit(p_venue_id text, p_field text, p_value text) from public, anon, authenticated, service_role;
+
+grant execute on function public.suggest_venue_edit(p_venue_id text, p_field text, p_value text) to authenticated;
+
+grant execute on function public.suggest_venue_edit(p_venue_id text, p_field text, p_value text) to service_role;
+
 revoke all on function public.toggle_game_comment_like(p_comment_id uuid) from public, anon, authenticated, service_role;
 
 grant execute on function public.toggle_game_comment_like(p_comment_id uuid) to authenticated;
@@ -8139,6 +8583,10 @@ revoke all on function public.trg_notify_on_follow() from public, anon, authenti
 
 grant execute on function public.trg_notify_on_follow() to service_role;
 
+revoke all on function public.trg_venue_edit_suggestions_recompute() from public, anon, authenticated, service_role;
+
+grant execute on function public.trg_venue_edit_suggestions_recompute() to service_role;
+
 revoke all on function public.trg_venue_photo_report_applied() from public, anon, authenticated, service_role;
 
 grant execute on function public.trg_venue_photo_report_applied() to service_role;
@@ -8148,6 +8596,12 @@ revoke all on function public.unarchive_game_chat(p_game_id uuid) from public, a
 grant execute on function public.unarchive_game_chat(p_game_id uuid) to authenticated;
 
 grant execute on function public.unarchive_game_chat(p_game_id uuid) to service_role;
+
+revoke all on function public.update_game(p_game_id uuid, p_title text, p_description text, p_starts_at timestamp with time zone, p_duration_minutes integer, p_spots_needed integer, p_visibility text, p_requirements jsonb, p_location_label text) from public, anon, authenticated, service_role;
+
+grant execute on function public.update_game(p_game_id uuid, p_title text, p_description text, p_starts_at timestamp with time zone, p_duration_minutes integer, p_spots_needed integer, p_visibility text, p_requirements jsonb, p_location_label text) to authenticated;
+
+grant execute on function public.update_game(p_game_id uuid, p_title text, p_description text, p_starts_at timestamp with time zone, p_duration_minutes integer, p_spots_needed integer, p_visibility text, p_requirements jsonb, p_location_label text) to service_role;
 
 revoke all on function public.update_my_location(p_lat double precision, p_lng double precision) from public, anon, authenticated, service_role;
 
@@ -8173,6 +8627,10 @@ grant execute on function public.upsert_venue_review(p_venue_id text, p_rating i
 
 grant execute on function public.upsert_venue_review(p_venue_id text, p_rating integer, p_body text, p_lat double precision, p_lng double precision, p_name text, p_sport text, p_leisure text) to service_role;
 
+revoke all on function public.venue_overrides_recompute(p_venue_id text, p_field text) from public, anon, authenticated, service_role;
+
+grant execute on function public.venue_overrides_recompute(p_venue_id text, p_field text) to service_role;
+
 revoke all on function public.viewer_is_dm_thread_member(p_thread_id uuid) from public, anon, authenticated, service_role;
 
 grant execute on function public.viewer_is_dm_thread_member(p_thread_id uuid) to authenticated;
@@ -8190,6 +8648,12 @@ revoke all on function public.vote_rematch_poll(p_poll_id uuid, p_choice text) f
 grant execute on function public.vote_rematch_poll(p_poll_id uuid, p_choice text) to authenticated;
 
 grant execute on function public.vote_rematch_poll(p_poll_id uuid, p_choice text) to service_role;
+
+revoke all on function public.withdraw_venue_edit(p_venue_id text, p_field text) from public, anon, authenticated, service_role;
+
+grant execute on function public.withdraw_venue_edit(p_venue_id text, p_field text) to authenticated;
+
+grant execute on function public.withdraw_venue_edit(p_venue_id text, p_field text) to service_role;
 
 -- ======================================================================
 -- Realtime publication

@@ -1,8 +1,8 @@
 # Schema changelog
 
-## 2026-12-10 — Players suggest venue fixes (pending)
+## 2026-12-10 — Players suggest venue fixes
 
-`20261210110000_venue_edit_suggestions.sql` — not applied yet.
+`20261210110000_venue_edit_suggestions.sql`.
 
 A venue's facts come from OpenStreetMap, and the only way to fix a wrong name or missing
 hours was to edit OSM. Members can now suggest a value for six fields; once two different

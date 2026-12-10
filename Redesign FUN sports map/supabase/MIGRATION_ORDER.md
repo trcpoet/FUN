@@ -660,9 +660,7 @@ is done.
   hidden from anon), then confirmed over `/rest/v1` as a guest. The images are the
   illustrated `art:` paths the seed now writes until product photos exist.
 
-- **`20261210110000_venue_edit_suggestions.sql` — ⏳ PENDING. Apply before merging the
-  "players suggest venue fixes" PR**, then record it with
-  `migration repair --status applied 20261210110000`.
+- **`20261210110000_venue_edit_suggestions.sql` — ✅ APPLIED 2026-12-10.**
   Members suggest a venue's name, sports, surface, lights, hours or website; a value shows
   once two different members agree (most supporters wins, newest breaks a tie, a withdrawal
   below two removes it). Adds `venue_edit_suggestions` (identity-bearing: RLS, members read
@@ -681,6 +679,14 @@ is done.
   withdrawal restores the OSM value; ties go to the newest; a private venue cannot be
   surfaced; the 31st suggestion in a day is refused; members cannot write either table or
   see others' rows; `anon` reads only `venue_overrides` and the map.
+
+  Rehearsed on production before applying, inside a rolled-back transaction: the map read
+  returned the same rows in the same order (1,000 and 3,850 rows around Arlington, md5 of
+  id/name/sport/access/position unchanged); one suggestion stayed pending and a second
+  member's identical one put the name on the map; "Lit" and "Basketball, table tennis"
+  normalised. After applying: the same fingerprint, and over `/rest/v1` a guest reads
+  `venue_overrides` (empty) and the map, and gets `42501` on `venue_edit_suggestions`,
+  `suggest_venue_edit` and `get_venue_suggestions`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
