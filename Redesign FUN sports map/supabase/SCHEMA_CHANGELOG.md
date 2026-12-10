@@ -1,5 +1,15 @@
 # Schema changelog
 
+## 2026-12-10 — Players suggest venue fixes
+
+`20261210110000_venue_edit_suggestions.sql`.
+
+A venue's facts come from OpenStreetMap, and the only way to fix a wrong name or missing
+hours was to edit OSM. Members can now suggest a value for six fields; once two different
+members agree, `venue_overrides` holds it and `get_venues_in_bbox` / the venue panel show it
+instead of OSM's (which stays one join away). Two new tables, five functions, and
+`get_venues_in_bbox` replaced with the same signature. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-10 — Hosts edit a game after posting
 
 `20261210100000_update_game.sql`.

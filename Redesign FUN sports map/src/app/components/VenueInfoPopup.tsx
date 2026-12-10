@@ -53,6 +53,7 @@ import { VenuePlayedHere } from "./venue/VenuePlayedHere";
 import { VenueFactGrid } from "./venue/VenueFactGrid";
 import { VenueReviewsSection } from "./venue/VenueReviewsSection";
 import { VenueCommentsSection } from "./venue/VenueCommentsSection";
+import { VenueSuggestEdits } from "./venue/VenueSuggestEdits";
 import { GoogleMapsLinkButton } from "./GoogleMapsLinkButton";
 import { GameActionBar } from "./game/GameActionBar";
 import { GameStatusChip } from "./game/GameStatusChip";
@@ -128,6 +129,8 @@ type VenueInfoPopupProps = {
   currentUserId?: string | null;
   /** Opens the sign-in gate for guests instead of failing a write. */
   ensureSession?: () => Promise<boolean>;
+  /** The same gate, worded for suggesting a fix to the venue's facts. */
+  ensureEditSession?: () => Promise<boolean>;
 };
 
 /**
@@ -292,6 +295,7 @@ export function VenueInfoPopup({
   onNavigateTo,
   currentUserId = null,
   ensureSession,
+  ensureEditSession,
 }: VenueInfoPopupProps) {
   const reduceMotion = useReducedMotion();
   const [tab, setTab] = useState<Tab>("games");
@@ -302,6 +306,8 @@ export function VenueInfoPopup({
    * ~300ms after open, so the panel says so instead of rearranging itself.
    */
   const [detailsLoading, setDetailsLoading] = useState(true);
+  /** Bumped when a suggestion may have changed what the venue shows, to read it again. */
+  const [detailsNonce, setDetailsNonce] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [heroImageUrl, setHeroImageUrl] = useState<string | null>(venue.hero_image_url ?? null);
   const [photoAttributions, setPhotoAttributions] = useState<string[]>(
@@ -365,13 +371,14 @@ export function VenueInfoPopup({
       if (cancelled) return;
       setDetailsLoading(false);
       if (!data) return;
-      setDetails((prev) => ({ ...prev, ...data, center: prev.center }));
+      // `community` is replaced, not merged: a withdrawn fix must stop showing.
+      setDetails((prev) => ({ ...prev, ...data, community: data.community, center: prev.center }));
       if (data.hero_image_url) setHeroImageUrl(data.hero_image_url);
     });
     return () => {
       cancelled = true;
     };
-  }, [open, venue.id]);
+  }, [open, venue.id, detailsNonce]);
 
   // Lazy Wikidata/Google enrichment — only once a tab that renders it is opened.
   //
@@ -1071,6 +1078,13 @@ export function VenueInfoPopup({
           ) : null}
 
           <VenueFactGrid venue={details} google={googleDetails} websiteHref={websiteHref} />
+
+          <VenueSuggestEdits
+            venue={details}
+            isMember={currentUserId != null}
+            ensureSession={ensureEditSession ?? ensureSession}
+            onChanged={() => setDetailsNonce((n) => n + 1)}
+          />
 
           {/* Fix-it-at-the-source: most facts above come from OSM, and editing
               there is the only way they ever improve. */}

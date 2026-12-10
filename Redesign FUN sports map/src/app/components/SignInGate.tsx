@@ -10,6 +10,7 @@ export type SignInGateAction =
   | "note"
   | "comment"
   | "review"
+  | "edit"
   | "photo"
   | "players"
   | "feed"
@@ -40,6 +41,10 @@ const COPY: Record<SignInGateAction, { title: string; body: string }> = {
   comment: {
     title: "Create an account to reply",
     body: "Replies come from real accounts, so players know who they're meeting.",
+  },
+  edit: {
+    title: "Create an account to fix this place",
+    body: "Suggest the right name, hours or sports — it shows once another player agrees.",
   },
   review: {
     title: "Create an account to review this spot",

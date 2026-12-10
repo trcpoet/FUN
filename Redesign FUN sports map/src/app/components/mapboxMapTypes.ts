@@ -1,3 +1,4 @@
+import type { CommunityFact, VenueEditField } from "../../lib/venueEditFields";
 /** Shared map types — keep out of MapboxMap.tsx so App can import without pulling the map chunk graph. */
 import type { VenueTagBag } from "../../lib/supabase";
 
@@ -35,6 +36,11 @@ export type VenueSelection = {
   google_details?: VenueGoogleDetailsLike;
   /** Long-tail OSM tags (amenities, capacity, contact). Absent key = unknown, not "no". */
   tags?: VenueTagBag;
+  /**
+   * Facts members fixed (two or more agreed), already applied to the fields above;
+   * each keeps what OSM said. Absent when nobody has fixed anything.
+   */
+  community?: Partial<Record<VenueEditField, CommunityFact>>;
 };
 
 /** The subset of the cached Google payload the card renders. */

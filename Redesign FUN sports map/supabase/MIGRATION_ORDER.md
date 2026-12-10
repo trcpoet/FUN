@@ -685,6 +685,34 @@ is done.
   roster-only edit notified nobody. After applying: EXECUTE for `authenticated` and
   `service_role` only, and over `/rest/v1` a guest gets `42501` on `update_game`.
 
+- **`20261210110000_venue_edit_suggestions.sql` — ✅ APPLIED 2026-12-10.**
+  Members suggest a venue's name, sports, surface, lights, hours or website; a value shows
+  once two different members agree (most supporters wins, newest breaks a tie, a withdrawal
+  below two removes it). Adds `venue_edit_suggestions` (identity-bearing: RLS, members read
+  only their own rows, writes only through the functions), `venue_overrides` (the agreed
+  value per field, no user ids, readable by guests, kept by a trigger),
+  `normalize_venue_edit_value`, `suggest_venue_edit` (30 a day per member),
+  `withdraw_venue_edit` and `get_venue_suggestions` (counts and `mine`, never who) — all
+  `authenticated`/`service_role` only. `get_venues_in_bbox` is replaced in place (same
+  signature, same nine columns, same filters/order/cap) so `name` and `sport` prefer an
+  agreed value; the override join runs after the distance sort and the cap. `access` is not
+  editable and the bbox filter still reads OSM's, so suggestions cannot hide a venue.
+  OSM imports never write the new tables.
+
+  Tested on a local Postgres 18: one suggestion stays pending; two agreeing members change
+  the map read; spellings normalise so agreement counts; bad values are refused; a
+  withdrawal restores the OSM value; ties go to the newest; a private venue cannot be
+  surfaced; the 31st suggestion in a day is refused; members cannot write either table or
+  see others' rows; `anon` reads only `venue_overrides` and the map.
+
+  Rehearsed on production before applying, inside a rolled-back transaction: the map read
+  returned the same rows in the same order (1,000 and 3,850 rows around Arlington, md5 of
+  id/name/sport/access/position unchanged); one suggestion stayed pending and a second
+  member's identical one put the name on the map; "Lit" and "Basketball, table tennis"
+  normalised. After applying: the same fingerprint, and over `/rest/v1` a guest reads
+  `venue_overrides` (empty) and the map, and gets `42501` on `venue_edit_suggestions`,
+  `suggest_venue_edit` and `get_venue_suggestions`.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

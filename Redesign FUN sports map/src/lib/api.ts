@@ -6,6 +6,8 @@
  */
 
 import { supabase } from "./supabase";
+import { fetchVenueOverrides } from "./venueEdits";
+import { applyVenueOverrides } from "./venueEditFields";
 import { isMissingRpc } from "./rpcErrors";
 import { retryTransient } from "./retryTransient";
 import { isGuestSession, pickReadRpc } from "./guestRpc";
@@ -230,6 +232,7 @@ export type {
 
 // Saved venues live in `./savedVenues.ts`.
 export { toggleSavedVenue, fetchMySavedVenues, fetchSavedVenueIds } from "./savedVenues";
+export { getVenueSuggestions, suggestVenueEdit, withdrawVenueEdit } from "./venueEdits";
 
 // The shop lives in `./shop/`: catalog reads, wishlist and bag, and the checkout routes.
 export * from "./shop/shopApi";
@@ -2171,13 +2174,21 @@ export async function fetchVenueById(
   id: string
 ): Promise<{ data: VenueSelection | null; error: Error | null }> {
   if (!supabase) return { data: null, error: new Error("Supabase not configured") };
-  const { data, error } = await retryTransient(() =>
-    supabase!.from("osm_sports_venues").select(OSM_VENUE_SELECT).eq("id", id).maybeSingle(),
-  );
+  // What members agreed on is read alongside the OSM row, so every way into a venue —
+  // the map, a deep link, the venues list — shows the fixed name and hours.
+  const [{ data, error }, overrides] = await Promise.all([
+    retryTransient(() =>
+      supabase!.from("osm_sports_venues").select(OSM_VENUE_SELECT).eq("id", id).maybeSingle(),
+    ),
+    fetchVenueOverrides(id),
+  ]);
   if (error) return { data: null, error: new Error(error.message ?? "Venue unavailable") };
   if (!data) return { data: null, error: null };
   // Via unknown: the client is untyped, so PostgREST hands back a loose row shape.
-  return { data: venueSelectionFromDbRow(data as unknown as OsmSportsVenueRow), error: null };
+  return {
+    data: applyVenueOverrides(venueSelectionFromDbRow(data as unknown as OsmSportsVenueRow), overrides),
+    error: null,
+  };
 }
 
 export async function fetchVenueEnrichment(

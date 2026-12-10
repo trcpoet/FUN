@@ -3789,6 +3789,7 @@ export function MapboxMap(props: MapboxMapProps) {
             joinedGameIds={joinedSet}
             currentUserId={currentUserId}
             ensureSession={props.ensureSession ? () => props.ensureSession!("review") : undefined}
+            ensureEditSession={props.ensureSession ? () => props.ensureSession!("edit") : undefined}
             viewerCoords={userCoords}
             onNavigateTo={onNavigateTo}
             onJoinGame={onJoinGame}
