@@ -15,6 +15,12 @@ export const SHOP_PRIMARY_BUTTON = cn(
   SHOP_FOCUS,
 );
 
+/**
+ * Section headings: bold and uppercase, no italics. The italic display face is kept
+ * for page titles and heroes, so it still means "this is the headline".
+ */
+export const SHOP_SECTION_HEADING = "text-base font-extrabold uppercase tracking-[0.08em] text-white sm:text-lg";
+
 export const SHOP_SECONDARY_BUTTON = cn(
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 text-sm font-medium text-slate-200",
   "transition hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50",
@@ -71,6 +77,7 @@ export function ShopPage({
   showSaved = true,
   children,
   wide = true,
+  titleAs: Title = "h1",
 }: {
   title: ReactNode;
   eyebrow?: ReactNode;
@@ -80,9 +87,13 @@ export function ShopPage({
   actions?: ReactNode;
   showSaved?: boolean;
   children: ReactNode;
-  wide?: boolean;
+  /** true: the usual column; "xl": wider, for a page with a sidebar; false: a reading column. */
+  wide?: boolean | "xl";
+  /** "p" when the page has its own h1 below (the product page names the product there). */
+  titleAs?: "h1" | "p";
 }) {
   const goBack = useGoBack(backTo);
+  const widthClass = wide === "xl" ? "max-w-7xl" : wide ? "max-w-6xl" : "max-w-3xl";
   return (
     <div className="min-h-screen min-h-dvh bg-[#050505] text-foreground">
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden>
@@ -91,7 +102,7 @@ export function ShopPage({
       </div>
 
       <header className="sticky top-0 z-50 border-b border-white/[0.05] bg-black/50 backdrop-blur-2xl">
-        <div className={cn("mx-auto flex items-center gap-3 px-4 py-3", wide ? "max-w-6xl" : "max-w-3xl")}>
+        <div className={cn("mx-auto flex items-center gap-3 px-4 py-3", widthClass)}>
           <button
             type="button"
             onClick={goBack}
@@ -107,9 +118,9 @@ export function ShopPage({
             {eyebrow ? (
               <p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-400">{eyebrow}</p>
             ) : null}
-            <h1 className="truncate text-xl font-black uppercase italic leading-tight tracking-tighter text-white sm:text-2xl">
+            <Title className="truncate text-xl font-black uppercase italic leading-tight tracking-tighter text-white sm:text-2xl">
               {title}
-            </h1>
+            </Title>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {actions}
@@ -119,7 +130,7 @@ export function ShopPage({
         </div>
       </header>
 
-      <main className={cn("relative mx-auto w-full px-4 pb-32 pt-6", wide ? "max-w-6xl" : "max-w-3xl")}>{children}</main>
+      <main className={cn("relative mx-auto w-full px-4 pb-32 pt-6", widthClass)}>{children}</main>
     </div>
   );
 }

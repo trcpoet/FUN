@@ -29,6 +29,7 @@ import {
   SHOP_BRANDS,
   SHOP_CATEGORIES,
   SHOP_PRODUCTS,
+  artPathFor,
   imagePathFor,
   variantsFor,
 } from "../server/lib/shopCatalog";
@@ -107,6 +108,7 @@ const existingSkus = new Set((existingRows ?? []).map((r: { sku: string }) => r.
 let created = 0;
 let updated = 0;
 let uploaded = 0;
+let drawn = 0;
 let pruned = 0;
 const missingPhotos: string[] = [];
 
@@ -177,6 +179,22 @@ for (const p of SHOP_PRODUCTS) {
 
     const photo = localImage(p.slug, c.key);
     if (!photo) {
+      // No photo yet: the colorway's illustration stands in (src/lib/shop/art.ts), and
+      // any older art row for it (other colors, another drawing) goes.
+      const art = artPathFor(p, c);
+      const { error: de } = await db
+        .from("shop_images")
+        .delete()
+        .eq("colorway_id", cwId)
+        .like("path", "art:%")
+        .neq("path", art);
+      if (de) fail(`clear art ${p.slug}/${c.key}`, de);
+      const { error: ae } = await db.from("shop_images").upsert(
+        { product_id: productId, colorway_id: cwId, path: art, alt: `${p.name} in ${c.name}`, sort: 0 },
+        { onConflict: "product_id,path" },
+      );
+      if (ae) fail(`art row ${p.slug}/${c.key}`, ae);
+      drawn++;
       missingPhotos.push(`${p.slug}/${c.key.toLowerCase()}`);
       continue;
     }
@@ -221,8 +239,8 @@ for (const p of SHOP_PRODUCTS) {
 }
 
 console.log(
-  `\n✓ ${SHOP_PRODUCTS.length} products · variants ${created} new, ${updated} updated${RESET_STOCK ? " (stock reset)" : ""} · ${uploaded} photos uploaded${PRUNE ? ` · ${pruned} pruned` : ""}`,
+  `\n✓ ${SHOP_PRODUCTS.length} products · variants ${created} new, ${updated} updated${RESET_STOCK ? " (stock reset)" : ""} · ${uploaded} photos uploaded, ${drawn} illustrated${PRUNE ? ` · ${pruned} pruned` : ""}`,
 );
 if (missingPhotos.length > 0) {
-  console.log(`  ${missingPhotos.length} colorways have no local photo yet (placeholder shown): ${missingPhotos.slice(0, 6).join(", ")}${missingPhotos.length > 6 ? ", …" : ""}`);
+  console.log(`  ${missingPhotos.length} colorways have no local photo yet (illustration shown): ${missingPhotos.slice(0, 6).join(", ")}${missingPhotos.length > 6 ? ", …" : ""}`);
 }

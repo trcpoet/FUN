@@ -10,9 +10,12 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-09T23:43:46.822Z
+-- Generated: 2026-12-10T09:40:01.102Z
 
 set search_path = public;
+-- As pg_dump does: function bodies may name tables, views or functions defined further
+-- down this file, so they are not validated at create time.
+set check_function_bodies = false;
 
 -- ======================================================================
 -- Extensions
@@ -33,6 +36,22 @@ create extension if not exists postgis;
 create extension if not exists supabase_vault;
 
 create extension if not exists "uuid-ossp";
+
+-- ======================================================================
+-- Functions used by column defaults (before the tables that call them)
+-- ======================================================================
+
+CREATE OR REPLACE FUNCTION public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[])
+ RETURNS tsvector
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$
+  select setweight(to_tsvector('english'::regconfig, coalesce(p_name, '')), 'A')
+      || setweight(to_tsvector('english'::regconfig,
+           coalesce(p_subtitle, '') || ' ' || coalesce(array_to_string(p_sports, ' '), '')), 'B')
+      || setweight(to_tsvector('english'::regconfig, coalesce(p_description, '')), 'C');
+$function$;
 
 -- ======================================================================
 -- Tables
@@ -1202,6 +1221,71 @@ CREATE INDEX IF NOT EXISTS venue_photos_venue_created_idx ON public.venue_photos
 CREATE INDEX IF NOT EXISTS venue_reviews_user_id_idx ON public.venue_reviews USING btree (user_id);
 
 CREATE INDEX IF NOT EXISTS venue_reviews_venue_created_idx ON public.venue_reviews USING btree (venue_id, created_at DESC);
+
+-- ======================================================================
+-- Views
+-- ======================================================================
+
+create or replace view public.shop_variant_availability with (security_invoker=true) as
+ SELECT v.id AS variant_id,
+    v.product_id,
+    v.colorway_id,
+    GREATEST(0, v.stock - COALESCE(r.reserved, 0)) AS available
+   FROM shop_variants v
+     LEFT JOIN ( SELECT oi.variant_id,
+            sum(oi.quantity)::integer AS reserved
+           FROM shop_order_items oi
+             JOIN shop_orders o ON o.id = oi.order_id
+          WHERE o.status = 'pending'::text AND o.expires_at > now()
+          GROUP BY oi.variant_id) r ON r.variant_id = v.id;
+
+create or replace view public.shop_product_cards with (security_invoker=true) as
+ SELECT p.id,
+    p.slug,
+    p.name,
+    p.subtitle,
+    p.brand_id,
+    b.name AS brand_name,
+    p.category_id,
+    c.parent_id AS category_parent_id,
+    p.gender,
+    p.sports,
+    agg.price_cents,
+    agg.sale_price_cents,
+    agg.effective_min_cents,
+    COALESCE(agg.in_stock, false) AS in_stock,
+    COALESCE(agg.colorway_count, 0) AS colorway_count,
+    img.path AS image_path,
+    img.alt AS image_alt,
+    COALESCE(sw.swatches, '[]'::jsonb) AS swatches,
+    p.is_featured,
+    p.created_at
+   FROM shop_products p
+     JOIN shop_categories c ON c.id = p.category_id
+     JOIN shop_brands b ON b.id = p.brand_id
+     CROSS JOIN LATERAL ( SELECT min(v.price_cents) AS price_cents,
+            min(v.sale_price_cents) AS sale_price_cents,
+            min(COALESCE(v.sale_price_cents, v.price_cents)) AS effective_min_cents,
+            bool_or(a.available > 0) AS in_stock,
+            count(DISTINCT v.colorway_id)::integer AS colorway_count
+           FROM shop_variants v
+             JOIN shop_variant_availability a ON a.variant_id = v.id
+          WHERE v.product_id = p.id) agg
+     LEFT JOIN LATERAL ( SELECT i.path,
+            i.alt
+           FROM shop_images i
+             LEFT JOIN shop_colorways cw ON cw.id = i.colorway_id
+          WHERE i.product_id = p.id
+          ORDER BY (COALESCE(cw.sort::integer, 0)), (i.colorway_id IS NULL), i.sort
+         LIMIT 1) img ON true
+     LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('name', cw.name, 'hex', cw.swatch_hex, 'image', ( SELECT i.path
+                   FROM shop_images i
+                  WHERE i.colorway_id = cw.id
+                  ORDER BY i.sort
+                 LIMIT 1)) ORDER BY cw.sort) AS swatches
+           FROM shop_colorways cw
+          WHERE cw.product_id = p.id) sw ON true
+  WHERE p.is_published AND agg.price_cents IS NOT NULL;
 
 -- ======================================================================
 -- Functions
@@ -3721,6 +3805,26 @@ AS $function$
   limit 25;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_shop_cards(p_ids uuid[])
+ RETURNS TABLE(id uuid, slug text, name text, subtitle text, brand_name text, category_id text, gender text, sports text[], price_cents integer, sale_price_cents integer, effective_min_cents integer, in_stock boolean, colorway_count integer, image_path text, image_alt text, swatches jsonb, is_featured boolean, created_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with wanted as (
+    select w.id, min(w.ord) as ord
+      from unnest((coalesce(p_ids, '{}'::uuid[]))[1:100]) with ordinality as w (id, ord)
+     where w.id is not null
+     group by w.id
+  )
+  select c.id, c.slug, c.name, c.subtitle, c.brand_name, c.category_id, c.gender, c.sports,
+         c.price_cents, c.sale_price_cents, c.effective_min_cents, c.in_stock, c.colorway_count,
+         c.image_path, c.image_alt, c.swatches, c.is_featured, c.created_at
+    from wanted
+    join public.shop_product_cards c on c.id = wanted.id
+   order by wanted.ord;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_shop_facets(p_category text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE sql
@@ -5446,16 +5550,29 @@ begin
                 updated_at = now();
 end $function$;
 
-CREATE OR REPLACE FUNCTION public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[])
- RETURNS tsvector
- LANGUAGE sql
- IMMUTABLE PARALLEL SAFE
- SET search_path TO ''
+CREATE OR REPLACE FUNCTION public.shop_merge_wishlist(p_ids uuid[])
+ RETURNS integer
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
 AS $function$
-  select setweight(to_tsvector('english'::regconfig, coalesce(p_name, '')), 'A')
-      || setweight(to_tsvector('english'::regconfig,
-           coalesce(p_subtitle, '') || ' ' || coalesce(array_to_string(p_sports, ' '), '')), 'B')
-      || setweight(to_tsvector('english'::regconfig, coalesce(p_description, '')), 'C');
+declare
+  v_uid uuid := (select auth.uid());
+  v_n   int;
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+
+  -- Oldest first, each row a moment later than the last, so the newest device save is
+  -- also the newest in the account (get_my_wishlist lists by created_at desc).
+  -- RLS on shop_products hides unpublished rows from the caller.
+  insert into public.shop_wishlist (user_id, product_id, created_at)
+  select v_uid, p.id, clock_timestamp()
+    from unnest((coalesce(p_ids, '{}'::uuid[]))[1:100]) with ordinality as w (id, ord)
+    join public.shop_products p on p.id = w.id
+   order by w.ord desc
+  on conflict do nothing;
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
 $function$;
 
 CREATE OR REPLACE FUNCTION public.shop_release_order(p_order_id uuid)
@@ -6692,14 +6809,18 @@ comment on function public.get_games_nearby(lat double precision, lng double pre
 
 comment on function public.get_my_game_inbox() is 'Every game you hold a participant row for, newest activity first, regardless of date — the one surface that does not filter by time, so it returns the full lifecycle (status, ends_at, ended_at, live_started_at) and lets the client decide what is over. Rows you archived come back only when a newer message arrives.';
 
+comment on function public.get_shop_cards(p_ids uuid[]) is 'Grid cards for up to 100 product ids, in the order given (a guest''s on-device saves). Catalog data only.';
+
 comment on function public.get_suggested_games(p_lat double precision, p_lng double precision, p_radius_km double precision, p_limit integer) is 'Games near a point, ranked for the caller: sport match 40%, time-to-start 25%, distance 20%, spots left 10%, host reputation 5%. Carries the host denormalised. Returns nothing for a guest — suggestions are personal.';
 
 comment on function public.get_unified_feed(p_lat double precision, p_lng double precision, p_map_radius_km double precision, p_limit integer) is 'One feed of notes, games and statuses near a point, newest first. The `game` jsonb column carries everything a joinable game card renders (schedule, status, spots, venue, whether you are already in); notes and statuses leave it null. Games respect the same gender and TTL rules as the map.';
 
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded. Projection is deliberately the nine columns the map draws with — the venue card reads the rest one row at a time through fetchVenueById. Do not widen it: every column here is multiplied by up to 1000 pins on every map load.';
 
+comment on function public.shop_merge_wishlist(p_ids uuid[]) is 'Fold a guest''s on-device saves (newest first, at most 100) into the caller''s wishlist at sign-in. Returns rows added.';
+
 -- ======================================================================
--- Privileges — tables
+-- Privileges — tables and views
 -- ======================================================================
 
 revoke all on table public.app_flags from public, anon, authenticated, service_role;
@@ -6996,6 +7117,10 @@ grant select on table public.shop_orders to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_orders to service_role;
 
+revoke all on table public.shop_product_cards from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_product_cards to service_role;
+
 revoke all on table public.shop_products from public, anon, authenticated, service_role;
 
 grant select on table public.shop_products to anon;
@@ -7003,6 +7128,10 @@ grant select on table public.shop_products to anon;
 grant select on table public.shop_products to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_products to service_role;
+
+revoke all on table public.shop_variant_availability from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.shop_variant_availability to service_role;
 
 revoke all on table public.shop_variants from public, anon, authenticated, service_role;
 
@@ -7652,6 +7781,14 @@ grant execute on function public.get_shared_completed_games(p_other uuid) to aut
 
 grant execute on function public.get_shared_completed_games(p_other uuid) to service_role;
 
+revoke all on function public.get_shop_cards(p_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to anon;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to authenticated;
+
+grant execute on function public.get_shop_cards(p_ids uuid[]) to service_role;
+
 revoke all on function public.get_shop_facets(p_category text) from public, anon, authenticated, service_role;
 
 grant execute on function public.get_shop_facets(p_category text) to anon;
@@ -7909,6 +8046,12 @@ revoke all on function public.shop_merge_cart(p_items jsonb) from public, anon, 
 grant execute on function public.shop_merge_cart(p_items jsonb) to authenticated;
 
 grant execute on function public.shop_merge_cart(p_items jsonb) to service_role;
+
+revoke all on function public.shop_merge_wishlist(p_ids uuid[]) from public, anon, authenticated, service_role;
+
+grant execute on function public.shop_merge_wishlist(p_ids uuid[]) to authenticated;
+
+grant execute on function public.shop_merge_wishlist(p_ids uuid[]) to service_role;
 
 revoke all on function public.shop_product_search_doc(p_name text, p_subtitle text, p_description text, p_sports text[]) from public, anon, authenticated, service_role;
 

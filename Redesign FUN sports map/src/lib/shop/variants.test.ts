@@ -20,6 +20,13 @@ function colorway(id: string, variants: ShopVariant[], images = [{ path: `${id}.
 }
 
 describe("initialColorwayIndex", () => {
+  it("finds a color by name too, ignoring case — cards link with the swatch's name", () => {
+    const product = { colorways: [colorway("Midnight / Cyan", [variant("M", 30, 3200, 4)]), colorway("Blaze Red", [variant("M", 30, 3200, 4)])] };
+    expect(initialColorwayIndex(product, "blaze red")).toBe(1);
+    expect(initialColorwayIndex(product, "Midnight / Cyan")).toBe(0);
+    expect(initialColorwayIndex(product, "Volt")).toBe(0);
+  });
+
   const soldOut = colorway("a", [variant("M", 30, 3200, 0)]);
   const inStock = colorway("b", [variant("M", 30, 3200, 4)]);
 

@@ -1,20 +1,26 @@
 import { useEffect, useState } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { Heart } from "lucide-react";
 import { toast } from "sonner";
 import { toggleShopWishlist } from "../../../lib/api";
+import { profileAuthPath } from "../../../lib/guestAccess";
 import { cacheInvalidate } from "../../../lib/requestCache";
 import { useQuery } from "../../../hooks/useCachedQuery";
+import { useGuestSaved } from "../../../hooks/useShopSaved";
+import { toggleGuestSave } from "../../../lib/shop/savedStore";
 import { SHOP_ME_PREFIX, SHOP_ME_TTL_MS, shopQueries } from "../../../lib/shop/shopQueries";
 import { beginToggle, likeStateFrom, revertToggle, settleToggle, syncFromServer, type LikeState } from "../../lib/likeState";
-import { SignInGate } from "../SignInGate";
 import { cn } from "../ui/utils";
 import { SHOP_FOCUS } from "./ShopChrome";
+
+/** The "saved on this device" hint, once per visit. */
+let toldGuestAboutSaves = false;
 
 /**
  * Save for later. A member's heart flips instantly and settles on the server's
  * answer (the shared likeState bookkeeping, so a refetch mid-tap can't un-press it).
- * A guest gets the sign-in sheet, and comes back to this product afterwards.
+ * A guest's heart saves on this device, like the bag, and signing in brings those
+ * saves into the account.
  */
 export function WishlistButton({
   productId,
@@ -28,10 +34,12 @@ export function WishlistButton({
   className?: string;
 }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const guest = useGuestSaved();
   const ids = useQuery(userId ? shopQueries.wishlistIds(userId) : null, SHOP_ME_TTL_MS);
   const savedOnServer = Boolean(ids.data?.includes(productId));
   const [state, setState] = useState<LikeState>(() => likeStateFrom({ liked_by_me: savedOnServer }));
-  const [gate, setGate] = useState(false);
+  const savedOnDevice = !userId && guest.ids.includes(productId.toLowerCase());
 
   useEffect(() => {
     setState((s) => syncFromServer(s, { liked_by_me: savedOnServer }));
@@ -39,7 +47,18 @@ export function WishlistButton({
 
   const toggle = async () => {
     if (!userId) {
-      setGate(true);
+      const saved = toggleGuestSave(productId);
+      if (saved && !toldGuestAboutSaves) {
+        toldGuestAboutSaves = true;
+        toast("Saved on this device", {
+          id: "shop-save",
+          description: "Sign in to keep your saved gear on every device.",
+          action: {
+            label: "Sign in",
+            onClick: () => navigate(profileAuthPath("signin"), { state: { from: `${location.pathname}${location.search}` } }),
+          },
+        });
+      }
       return;
     }
     if (state.pending) return;
@@ -58,29 +77,26 @@ export function WishlistButton({
     });
   };
 
+  const pressed = userId ? state.liked : savedOnDevice;
+
   return (
     <>
       <button
         type="button"
         onClick={() => void toggle()}
-        aria-pressed={state.liked}
-        aria-label={state.liked ? `Saved: ${productName}. Remove from saved` : `Save ${productName}`}
+        aria-pressed={pressed}
+        aria-label={pressed ? `Saved: ${productName}. Remove from saved` : `Save ${productName}`}
         className={cn(
           "flex size-11 items-center justify-center rounded-full border transition",
-          state.liked
+          pressed
             ? "border-rose-400/50 bg-rose-500/15 text-rose-300"
             : "border-white/15 bg-white/[0.04] text-slate-200 hover:border-rose-400/40 hover:text-rose-300",
           SHOP_FOCUS,
           className,
         )}
       >
-        <Heart className={cn("size-5", state.liked && "fill-current")} aria-hidden />
+        <Heart className={cn("size-5", pressed && "fill-current")} aria-hidden />
       </button>
-      <SignInGate
-        action={gate ? "save" : null}
-        returnTo={`${location.pathname}${location.search}`}
-        onClose={() => setGate(false)}
-      />
     </>
   );
 }

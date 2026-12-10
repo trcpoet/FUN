@@ -53,6 +53,30 @@ section(
   )
 );
 
+// ------------------------------------------------ functions used by columns
+// A generated column or default that calls a function (shop_products.search →
+// shop_product_search_doc) needs that function before its table, so those few come
+// first. They are excluded from the main Functions section below.
+const COLUMN_FUNCTIONS = `
+  select distinct p.oid
+  from pg_attrdef ad
+  join pg_depend d on d.classid = 'pg_attrdef'::regclass and d.objid = ad.oid
+                  and d.refclassid = 'pg_proc'::regclass
+  join pg_proc p on p.oid = d.refobjid
+  join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public'`;
+
+section(
+  "Functions used by column defaults (before the tables that call them)",
+  col(
+    q(`select rtrim(pg_get_functiondef(p.oid), E'\\n') || ';' as ddl
+       from pg_proc p
+       where p.oid in (${COLUMN_FUNCTIONS})
+       order by p.proname;`),
+    "ddl"
+  )
+);
+
 // -------------------------------------------------------------------- tables
 // Columns are assembled by hand: format_type gives the type, pg_get_expr the
 // default, attgenerated 's' marks a STORED generated column (which must not also
@@ -120,6 +144,26 @@ section(
   )
 );
 
+// --------------------------------------------------------------------- views
+// In creation (oid) order, which is dependency order for views that build on views
+// (shop_product_cards reads shop_variant_availability). Options such as
+// security_invoker are kept: without it a view runs with its owner's rights.
+section(
+  "Views",
+  col(
+    q(`select 'create or replace view public.' || quote_ident(c.relname)
+         || case when c.reloptions is not null
+                 then ' with (' || array_to_string(c.reloptions, ', ') || ')' else '' end
+         || ' as' || E'\\n' || rtrim(pg_get_viewdef(c.oid, true), ';' || E'\\n') || ';' as ddl
+       from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'public' and c.relkind = 'v'
+         and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+       order by c.oid;`),
+    "ddl"
+  )
+);
+
 // ----------------------------------------------------------------- functions
 section(
   "Functions",
@@ -128,6 +172,7 @@ section(
        from pg_proc p
        join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.prokind in ('f', 'p') and ${NOT_FROM_EXTENSION}
+         and p.oid not in (${COLUMN_FUNCTIONS})
        order by p.proname, pg_get_function_identity_arguments(p.oid);`),
     "ddl"
   )
@@ -239,11 +284,11 @@ const PUBLIC_TABLES = `
   select c.oid, c.relname, c.relowner, c.relacl
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'public' and c.relkind = 'r'
+  where n.nspname = 'public' and c.relkind in ('r', 'v')
     and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')`;
 
 section(
-  "Privileges — tables",
+  "Privileges — tables and views",
   col(
     q(`with t as (${PUBLIC_TABLES}),
        granted as (
@@ -345,6 +390,9 @@ const header = `-- FUN sports map — production schema baseline
 -- Generated: ${new Date().toISOString()}
 
 set search_path = public;
+-- As pg_dump does: function bodies may name tables, views or functions defined further
+-- down this file, so they are not validated at create time.
+set check_function_bodies = false;
 `;
 
 process.stdout.write(`${header}\n${sections.join("\n\n")}\n`);
