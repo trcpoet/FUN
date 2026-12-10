@@ -71,6 +71,7 @@ export function ShopPage({
   showSaved = true,
   children,
   wide = true,
+  titleAs: Title = "h1",
 }: {
   title: ReactNode;
   eyebrow?: ReactNode;
@@ -81,6 +82,8 @@ export function ShopPage({
   showSaved?: boolean;
   children: ReactNode;
   wide?: boolean;
+  /** "p" when the page has its own h1 below (the product page names the product there). */
+  titleAs?: "h1" | "p";
 }) {
   const goBack = useGoBack(backTo);
   return (
@@ -107,9 +110,9 @@ export function ShopPage({
             {eyebrow ? (
               <p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-400">{eyebrow}</p>
             ) : null}
-            <h1 className="truncate text-xl font-black uppercase italic leading-tight tracking-tighter text-white sm:text-2xl">
+            <Title className="truncate text-xl font-black uppercase italic leading-tight tracking-tighter text-white sm:text-2xl">
               {title}
-            </h1>
+            </Title>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {actions}
