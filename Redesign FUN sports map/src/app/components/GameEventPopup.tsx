@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import type { GameRow } from "../../lib/supabase";
 import { format } from "date-fns";
-import { CalendarDays, Clock, MapPin, Navigation, Share2 } from "lucide-react";
+import { CalendarDays, ChevronRight, Clock, MapPin, Navigation, Share2, ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
 import { sportEmojiFor } from "../../lib/sportDisplay";
 import { useRouteDirections } from "../../hooks/useRouteDirections";
@@ -22,6 +22,8 @@ import { PlacePanel, PanelBarButton } from "./place/PlacePanel";
 import { PosterChip, PosterImage } from "./cards/PosterImage";
 import { MetaLine, MetaRow } from "./cards/MetaLine";
 import { DetailSection } from "./cards/DetailRow";
+import { getSportDef } from "../../lib/sportsCatalog";
+import { shopBrowsePath } from "../../lib/shop/filters";
 
 function formatCoords(lat: number, lng: number): string {
   const latStr = Math.abs(lat).toFixed(2) + (lat >= 0 ? "°N" : "°S");
@@ -168,6 +170,8 @@ export function GameEventPopup({
   };
 
   const emoji = sportEmojiFor(game.sport ?? "");
+  const sportDef = game.sport ? getSportDef(game.sport) : undefined;
+  const gearSport = sportDef?.popular ? sportDef.id : null;
   const place = game.location_label?.trim() || "Dropped pin";
   const distance = formatDistanceKm(game.distance_km);
   const day = formatEventDay(game.starts_at, nowMs);
@@ -304,6 +308,21 @@ export function GameEventPopup({
       <DetailSection title="Details" className="mt-7" id="game-details-heading">
         <GameDetailsView game={game} nowMs={nowMs} isGuest={isGuest} onRequestSignIn={onRequestSignIn} />
       </DetailSection>
+
+      {/* Play → Shop: the gear for this game's sport. Popular sports only — those are
+          the ones the shop stocks, so the link never opens an empty shelf. */}
+      {gearSport ? (
+        <Link
+          to={shopBrowsePath({ sport: gearSport })}
+          className="mt-7 flex min-h-12 items-center justify-between gap-3 rounded-xl bg-surface-2 px-4 text-sm font-semibold text-slate-100 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <ShoppingBag className="size-4 text-primary" aria-hidden />
+            Gear for {gearSport.toLowerCase()}
+          </span>
+          <ChevronRight className="size-4 text-slate-400" aria-hidden />
+        </Link>
+      ) : null}
     </PlacePanel>
   );
 }
