@@ -118,6 +118,12 @@ function seoFiles(env: Record<string, string>): Plugin {
         'Disallow: /profile',
         'Disallow: /account-setup',
         'Disallow: /reset-password',
+        // A shopper's own pages. The catalog itself stays crawlable, but it is not in
+        // the sitemap below while the shop runs on Stripe test keys — add '/shop'
+        // there the day it sells for real.
+        'Disallow: /shop/cart',
+        'Disallow: /shop/saved',
+        'Disallow: /shop/orders',
       ]
       if (origin) robots.push('', `Sitemap: ${origin}/sitemap.xml`)
       this.emitFile({ type: 'asset', fileName: 'robots.txt', source: `${robots.join('\n')}\n` })

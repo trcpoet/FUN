@@ -127,6 +127,13 @@ zero net change:
 create function pg_temp.probe(...) returns ... language sql as $$ ... $$;
 ```
 
+A whole rehearsal *can* run as one transaction when it is a single file:
+`supabase db query --linked -f rehearsal.sql` where the file itself opens with `begin;`
+and ends with `rollback;` sends it as one request. Verified 2026-12-09 — the shop
+rehearsal created 10 tables inside it and production had 0 afterwards. To probe as
+other roles inside it, a `pg_temp` helper can `set local role` and
+`set_config('request.jwt.claims', …)` around a dynamic statement and catch the error.
+
 For a `drop`, verify the target resolves to exactly one object first:
 
 ```sql
@@ -576,6 +583,82 @@ is done.
 
   Still `to authenticated` only — verified in production that `anon` gets
   `401 permission denied for function search_profiles`.
+
+- **`20261209120000_shop_schema.sql` — ✅ APPLIED 2026-12-09.**
+  The shop's tables: catalog (`shop_categories`, `shop_brands`, `shop_products`,
+  `shop_colorways`, `shop_variants`, `shop_images`), member lists (`shop_wishlist`,
+  `shop_cart_items`) and orders (`shop_orders`, `shop_order_items`), plus the public
+  `shop` storage bucket (written only by service_role; `avatars` untouched).
+
+  Money is integer cents and stock is on-hand units. A pending order's lines *reserve*
+  stock until `expires_at`; `shop_variant_availability` subtracts live reservations, so
+  an abandoned checkout frees its stock with nothing having to run. The two views are
+  `security_invoker` and granted to service_role only — the definer RPCs read them.
+
+  | object | anon | authenticated |
+  |---|---|---|
+  | catalog tables (published rows) | select | select |
+  | `shop_wishlist` (own rows) | — | select, insert, delete |
+  | `shop_cart_items` (own rows) | — | select, insert, update, delete |
+  | `shop_orders`, `shop_order_items` (own rows) | — | select |
+  | `shop_variant_availability`, `shop_product_cards` | — | — |
+
+- **`20261209130000_shop_catalog_reads.sql` — ✅ APPLIED 2026-12-09.**
+  `shop_search_products`, `get_shop_product`, `get_shop_home`, `get_shop_facets`,
+  `get_shop_variants` — `anon, authenticated`. SECURITY DEFINER because "in stock"
+  subtracts reservations held on orders a guest cannot read; they return availability
+  per variant and no identity, so there is no `get_guest_*` split. The advisor's
+  `anon_security_definer_function_executable` warnings on these five are intended.
+  `_shop_variant_lines` is internal (service_role only).
+
+- **`20261209140000_shop_member_lists.sql` — ✅ APPLIED 2026-12-09.**
+  `shop_toggle_wishlist` (state after the toggle), `get_my_wishlist`,
+  `get_my_wishlist_ids`, `shop_set_cart_item`, `shop_merge_cart` (a guest cart folded
+  in at sign-in; never lowers a quantity), `get_my_cart` — `authenticated` only.
+
+- **`20261209150000_shop_checkout.sql` — ✅ APPLIED 2026-12-09.**
+  The order lifecycle, executable by **service_role only** (the `/api/shop-*` routes):
+  `shop_create_pending_order` (adults only via `fun_age_tier`; locks variants in id
+  order, checks stock minus other live reservations, prices lines from the database,
+  supersedes the member's earlier pending checkout), `shop_attach_checkout_session`,
+  `shop_release_order`, `shop_mark_order_paid` (idempotent; takes stock; a payment
+  after the reservation lapsed takes only what is left, else `needs_review`),
+  `shop_expire_order`. Members read through `get_my_orders` / `get_my_order`.
+
+  Verified before applying, as anon / two real adult members / service_role inside one
+  rolled-back transaction (43 of 43 probes): guests browse but cannot read orders,
+  the cards view, or call any member/order function; a second shopper is refused the
+  units another holds; superseding releases the old reservation; paying twice is a
+  no-op and a wrong session is refused; stock goes 2 → 1 → 0 and never below; a lapsed
+  reservation frees stock; a late payment with no stock lands in `needs_review`; no
+  account setup → `SHOP_ACCOUNT_SETUP`; a teen → `SHOP_ADULTS_ONLY`. After applying:
+  10 tables, 2 views, 20 functions, 12 policies live; over `/rest/v1` a guest gets the
+  storefront and `42501` on `shop_orders` and `shop_create_pending_order`.
+
+- **`20261209160000_shop_search_typos.sql` — ✅ APPLIED 2026-12-09.**
+  `shop_search_products` again, same signature (grants kept). Found by querying the
+  seeded catalog as a guest: "basketbal" returned only the ball, because the typo
+  stems to `'basketb'` while the word stems to `'basketbal'`, and the trigram fallback
+  only read the name. The fallback is now `word_similarity` over name + subtitle +
+  sports at 0.6, and relevance weighs name/subtitle above the sport tag. Checked after:
+  "basketbal" → ball, shoe, then the rest of the basketball gear; "runing shoe" → both
+  running shoes; "hat" → nothing.
+
+- **`20261210130000_shop_guest_saves.sql` — ✅ APPLIED 2026-12-10.**
+  Guests save shop products on their device; `get_shop_cards(uuid[])` (anon + authenticated)
+  renders those saves, `shop_merge_wishlist(uuid[])` (authenticated only) folds them into the
+  account at sign-in. Rehearsed in a rolled-back transaction, 13/13 probes: order kept,
+  duplicates / unknown / unpublished / past-100 ids dropped, anon refused the merge (42501),
+  a member's merge adds 2 of 4 and then 0, newest device save listed first, no other user's
+  rows touched. Then checked over `/rest/v1` as a guest: cards come back, merge is refused.
+
+- **`20261210120000_shop_card_swatch_images.sql` — ✅ APPLIED 2026-12-10.**
+  `shop_product_cards.swatches` gains each colorway's first image (`[{name, hex, image}]`)
+  so a grid card's color dots can switch its picture. Same columns and types, so
+  `create or replace view` left every dependent function alone. Rehearsed in a
+  rolled-back transaction (57/57 swatches carry an image, search unchanged, the view still
+  hidden from anon), then confirmed over `/rest/v1` as a guest. The images are the
+  illustrated `art:` paths the seed now writes until product photos exist.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
