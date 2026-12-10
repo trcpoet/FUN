@@ -735,6 +735,35 @@ is done.
   the ledger records it, that note is hidden (1 total, 0 live), and over `/rest/v1` a guest
   still gets 200 from `get_guest_notes_nearby` and 42501 from `get_notes_nearby`.
 
+- **`20261211090000_venue_edit_reports.sql` — ⏳ PENDING. Apply before merging the
+  "report a venue fix" PR**, then record it with `migration repair --status applied 20261211090000`.
+  Members report a venue fix (shown or pending) as wrong, offensive, spam or other. Adds
+  `venue_edit_reports` (identity-bearing: RLS, members read only their own rows, writes only
+  through `report_venue_edit`) and `venue_edit_rejections` (no user ids, no grants). A value
+  is taken down once its reports reach max(3, its supporters) — by `trg_venue_edit_report_applied`,
+  which then recomputes the override — and is hidden from `get_venue_suggestions` and refused by
+  `suggest_venue_edit` (`value_rejected`). Reporting your own suggestion withdraws it instead;
+  only a value someone suggested can be reported (`nothing_to_report`); 30 reports a day per
+  member (`too_many_reports`). `venue_overrides_recompute`, `suggest_venue_edit` and
+  `get_venue_suggestions` are replaced in place — same signatures and columns, grants kept —
+  each differing from 20261210110000 only by the rejection check.
+
+  For moderators (service role, Supabase Studio's SQL editor):
+  `select * from venue_edit_moderation_queue;` lists every reported or taken-down value with
+  its supporters, reports, reasons, whether it shows and who took it down; then
+  `select moderate_venue_edit('<venue_id>', '<field>', '<value>', 'reject' | 'restore');` takes
+  one down or brings it back (a restore clears its reports so they can't take it straight back
+  down). Neither is reachable by anon or authenticated.
+
+  Tested on a local Postgres 18 with 20261210110000 applied first (10/10): two agreeing members
+  show a fix; one report does nothing and repeating it is a no-op; a third takes a two-supporter
+  fix down and the OSM name returns; the list hides it and re-suggesting it is refused; a fix
+  five members back survives four reports; reporting your own suggestion withdraws it; nothing
+  to report / an invalid value / a guest are refused; members read only their own reports and
+  cannot read rejections or the queue, write either table, or moderate; the queue, reject and
+  restore work for the service role; the 31st report in a day is refused. Applying twice is a
+  no-op.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports
