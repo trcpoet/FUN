@@ -203,6 +203,7 @@ The app uses localStorage flags like `fun_profiles_athlete_column` to gracefully
 | `src/lib/api.ts` | **Central API layer** — auth, games, profiles, stats, chat, venues |
 | `src/lib/supabase.ts` | Supabase client init + all DB row type definitions |
 | `src/app/components/MapboxMap.tsx` | Mapbox canvas: renders game pins, player avatars, venues |
+| `src/app/components/place/PlacePanel.tsx` | The panel a venue, a game or a press-and-hold opens: full screen on a phone, the left half beside the live map on desktop (`PLACE_PANEL_*` in `mapConfig.ts`) |
 | `src/app/map/mapConfig.ts` | Tunable map UX constants |
 | `src/app/lib/sportsVenues.ts` | Venue reads: database only; a cache miss asks `/api/warm-venues` to import in the background |
 | `src/lib/guestRpc.ts` | Picks the member or guest read RPC by session, in one place |

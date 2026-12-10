@@ -449,10 +449,19 @@ export const STUDIO_ATMOSPHERE_HINT = {
 } as const;
 
 /**
- * How the game card sits above the pin it belongs to.
+ * The place panel: what opens when you tap a venue or a game, or press and hold
+ * the map. Full screen on a phone; on a wider screen it covers the left part of
+ * the window and the map stays live beside it, the way Google Maps does it.
  *
- * Lived inline in GameEventPopup as a magic string while every other map
- * measurement was here. The 14px is the gap between the card's bottom edge and
- * the top of the pin glyph.
+ * `PlacePanel` sizes itself from these, and `placePanelCamera.ts` uses the same
+ * numbers to put the selection in the middle of the map that is still visible —
+ * the two must agree, which is why neither hard-codes them.
  */
-export const GAME_POPUP_ANCHOR_TRANSFORM = "translate(-50%, calc(-100% - 14px))";
+export const PLACE_PANEL_FRACTION = 0.5;
+/** Below this a half-width panel is too narrow to read; it grows past half instead. */
+export const PLACE_PANEL_MIN_WIDTH_PX = 400;
+/**
+ * On a phone the panel covers the map, so the camera keeps its old nudge: the
+ * selection sits a little below centre, where it is when the panel closes.
+ */
+export const PLACE_PANEL_MOBILE_OFFSET_Y_PX = 80;

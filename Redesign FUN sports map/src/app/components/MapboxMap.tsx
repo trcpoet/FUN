@@ -44,6 +44,9 @@ import {
   shouldShowVenueDots,
 } from "../map/mapVisibility";
 import * as MapCfg from "../map/mapConfig";
+import { placePanelCameraOffset } from "../map/placePanelCamera";
+import { venueDisplayName } from "../lib/venueInfoHelpers";
+import { AnimatePresence } from "motion/react";
 import { quantize, steppedRgb, makeTicker, StyleWriteCache, EPS } from "../map/animationBudget";
 import { applyFunBasemapTheme } from "../map/mapTheme";
 import { loadMapboxGl } from "../lib/mapboxCached";
@@ -304,10 +307,21 @@ type MapboxMapProps = {
    * in-flight request is aborted and the previous pins are wiped, even at an unchanged center.
    */
   mapSearchEpoch?: number;
-  /** Open Create Game from selected venue popup. */
-  onCreateGameAtVenue?: (venue: VenueSelection, viewportPoint?: { x: number; y: number }) => void;
-  /** Same, for the venue card's Note action. */
-  onCreateNoteAtVenue?: (venue: VenueSelection, viewportPoint?: { x: number; y: number }) => void;
+  /**
+   * "Start a game here" in the venue panel. App checks the session first and only
+   * then swaps the venue panel for the create form, so a guest's sign-in sheet
+   * opens over the venue they were looking at.
+   */
+  onCreateGameAtVenue?: (venue: VenueSelection) => void;
+  /** Same, for the venue panel's Note action. */
+  onCreateNoteAtVenue?: (venue: VenueSelection) => void;
+  /**
+   * The spot a game is being created at, while the create panel is open — drawn as a
+   * dropped pin, the way Google Maps marks a pressed-and-held point.
+   */
+  draftPin?: { lat: number; lng: number } | null;
+  /** Whether the venue or game panel is open, so App can make room for it. */
+  onPlacePanelChange?: (open: boolean) => void;
   /** When this value changes, map flies to user location. */
   centerOnUserTrigger?: number;
   /** True while OpenStreetMap (Overpass) venue fetch is in progress. */
@@ -359,6 +373,8 @@ export function MapboxMap(props: MapboxMapProps) {
     mapSearchEpoch = 0,
     onCreateGameAtVenue,
     onCreateNoteAtVenue,
+    draftPin = null,
+    onPlacePanelChange,
     centerOnUserTrigger,
     onVenuesFetchLoadingChange,
     mapMinuteEpoch = 0,
@@ -403,9 +419,13 @@ export function MapboxMap(props: MapboxMapProps) {
   // —— React state that drives popups, modals, and re-renders ——
   const [mapLoaded, setMapLoaded] = useState(false); // true once Mapbox finishes loading
   const [mapError, setMapError] = useState<string | null>(null); // shown if the map fails to load
-  const [eventPopup, setEventPopup] = useState<{ game: GameRow; point: { x: number; y: number } } | null>(null); // open game card
+  // The open game panel, and the venue it was opened from (for its "Back" arrow).
+  const [eventPopup, setEventPopup] = useState<{
+    game: GameRow;
+    point: { x: number; y: number };
+    fromVenue?: VenueSelection | null;
+  } | null>(null);
   /** Map pixel position (legacy — used only if create-game needs viewport anchor). */
-  const [venuePopupPoint, setVenuePopupPoint] = useState<{ x: number; y: number } | null>(null);
   const [bumpGameId, setBumpGameId] = useState<string | null>(null); // game id currently playing the tap-pulse
   const [colocatedModalGames, setColocatedModalGames] = useState<GameRow[] | null>(null); // games stacked at one spot
   const [colocatedModalNotes, setColocatedModalNotes] = useState<MapNoteRow[] | null>(null); // notes stacked at one spot
@@ -420,6 +440,9 @@ export function MapboxMap(props: MapboxMapProps) {
   onMapDoubleTapRef.current = onMapDoubleTap;
   const lastLongPressAtRef = useRef(0);
   const isMobile = useIsMobile();
+  // Read inside stable callbacks (openGameCard, the long-press handler) without re-binding them.
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
   const cinematicTier = useMemo(() => MapCfg.getCinematicTier(isMobile), [isMobile]);
   const cinematicTierRef = useRef(cinematicTier);
   cinematicTierRef.current = cinematicTier;
@@ -604,12 +627,25 @@ export function MapboxMap(props: MapboxMapProps) {
    * icon click, and the venue modal — a game absorbed by a venue pin has no icon to click,
    * so the modal's row is its only way to this card.
    */
-  const openGameCard = useCallback((game: GameRow, point: { x: number; y: number }) => {
-    gameInteractionTsRef.current = Date.now();
-    onSelectGameRef.current(game);
-    bumpGameIcon(game.id);
-    setEventPopup({ game, point });
-  }, []);
+  const openGameCard = useCallback(
+    (game: GameRow, point: { x: number; y: number }, fromVenue: VenueSelection | null = null) => {
+      gameInteractionTsRef.current = Date.now();
+      onSelectGameRef.current(game);
+      bumpGameIcon(game.id);
+      setEventPopup({ game, point, fromVenue });
+      // The panel covers the left half on a wide screen: bring the game into the half
+      // that is still visible, without changing how far in the map is zoomed.
+      const map = mapRef.current;
+      if (map && Number.isFinite(game.lat) && Number.isFinite(game.lng)) {
+        map.easeTo({
+          center: [game.lng, game.lat],
+          offset: placePanelCameraOffset(isMobileRef.current, window.innerWidth, map.getContainer().clientWidth),
+          duration: 450,
+        });
+      }
+    },
+    [],
+  );
 
   /**
    * Where to anchor a game's card.
@@ -1075,21 +1111,58 @@ export function MapboxMap(props: MapboxMapProps) {
     );
   }, [mapLoaded, centerOnUserTrigger, userCoords]);
 
+  // —— Dropped pin: where the game being created will be ——
+  // One DOM marker while the create panel is open, moved rather than rebuilt when the
+  // pin moves. A marker repositions with the map on its own; nothing here runs per frame.
+  const draftPinMarkerRef = useRef<import("mapbox-gl").Marker | null>(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    if (!draftPin) {
+      draftPinMarkerRef.current?.remove();
+      draftPinMarkerRef.current = null;
+      return;
+    }
+    const { lat, lng } = draftPin;
+    if (draftPinMarkerRef.current) {
+      draftPinMarkerRef.current.setLngLat([lng, lat]);
+      return;
+    }
+    let cancelled = false;
+    void loadMapboxGl().then((mapboxgl) => {
+      if (cancelled || mapRef.current !== map || draftPinMarkerRef.current) return;
+      const el = document.createElement("div");
+      el.setAttribute("aria-hidden", "true");
+      el.style.pointerEvents = "none";
+      el.innerHTML =
+        '<svg width="34" height="46" viewBox="0 0 34 46" style="display:block;filter:drop-shadow(0 6px 10px rgba(0,0,0,0.55))">' +
+        '<path d="M17 1C8.2 1 1 8.1 1 16.9c0 11.6 14.2 26.4 14.8 27a1.7 1.7 0 0 0 2.4 0C18.8 43.3 33 28.5 33 16.9 33 8.1 25.8 1 17 1Z" fill="#00f2fe" stroke="#020617" stroke-width="1.5"/>' +
+        '<circle cx="17" cy="17" r="5.5" fill="#020617"/></svg>';
+      draftPinMarkerRef.current = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+        .setLngLat([lng, lat])
+        .addTo(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mapLoaded, draftPin?.lat, draftPin?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(
+    () => () => {
+      draftPinMarkerRef.current?.remove();
+      draftPinMarkerRef.current = null;
+    },
+    [],
+  );
+
   // —— Venue selection: center map on venue when sheet opens ——
   useEffect(() => {
     const map = mapRef.current;
     if (!mapLoaded || !map) return;
 
-    if (!selectedVenue) {
-      setVenuePopupPoint(null);
-      return;
-    }
+    if (!selectedVenue) return;
 
     const { lng, lat } = selectedVenue.center;
-
-    const onMoveEnd = () => {
-      setVenuePopupPoint(map.project([lng, lat]));
-    };
 
     const tier = effectiveCinematicTier(enable3D, cinematicTier);
 
@@ -1098,14 +1171,9 @@ export function MapboxMap(props: MapboxMapProps) {
       zoom: Math.max(map.getZoom(), 17),
       pitch: MapCfg.getCinematicVenuePitch(tier),
       bearing: MapCfg.getCinematicVenueBearing(tier),
-      offset: isMobile ? [0, 80] : [0, 0],
+      offset: placePanelCameraOffset(isMobile, window.innerWidth, map.getContainer().clientWidth),
       duration: MapCfg.CINEMATIC_VENUE_EASE_DURATION_MS,
     });
-
-    map.once("moveend", onMoveEnd);
-    return () => {
-      map.off("moveend", onMoveEnd);
-    };
   }, [mapLoaded, selectedVenue?.id, selectedVenue?.center.lng, selectedVenue?.center.lat, enable3D, cinematicTier, isMobile]);
 
   /**
@@ -1130,7 +1198,6 @@ export function MapboxMap(props: MapboxMapProps) {
 
     // Close venue popup (if open) and ensure game selection is synced.
     onSelectVenue(null);
-    setVenuePopupPoint(null);
     onSelectGameRef.current(game);
 
     const rect = map.getContainer().getBoundingClientRect();
@@ -1149,8 +1216,7 @@ export function MapboxMap(props: MapboxMapProps) {
       // skipped the request for good: on a fast connection the linked game's card
       // never opened. Now a refetch just restarts the wait.
       lastHandledGamePopupNonceRef.current = gamePopupRequest.nonce;
-      bumpGameIcon(game.id);
-      setEventPopup({ game, point: mapPoint });
+      openGameCard(game, mapPoint);
     }, 650);
 
     return () => window.clearTimeout(t);
@@ -2339,11 +2405,8 @@ export function MapboxMap(props: MapboxMapProps) {
               selectedGameId={selectedGameId}
               bumpGameId={bumpGameId}
               onPress={() => {
-                gameInteractionTsRef.current = Date.now();
-                onSelectGameRef.current(game);
-                bumpGameIcon(game.id);
                 const p = map.project([game.lng, game.lat]);
-                setEventPopup({ game, point: { x: p.x, y: p.y } });
+                openGameCard(game, { x: p.x, y: p.y });
               }}
             />
           );
@@ -2602,7 +2665,6 @@ export function MapboxMap(props: MapboxMapProps) {
       setColocatedModalGames(null);
       setColocatedModalNotes(null);
       onSelectVenue(null);
-      setVenuePopupPoint(null);
     };
     map.on("click", handler);
     return () => {
@@ -2668,10 +2730,11 @@ export function MapboxMap(props: MapboxMapProps) {
       setColocatedModalGames(null);
       setColocatedModalNotes(null);
       onSelectVenue(null);
-      setVenuePopupPoint(null);
       map.easeTo({
         center: [lngLat.lng, lngLat.lat],
         zoom: Math.max(map.getZoom(), MapCfg.GAME_INDIVIDUAL_MIN_ZOOM),
+        // The create panel opens over the left half on a wide screen; keep the pin in view.
+        offset: placePanelCameraOffset(isMobileRef.current, window.innerWidth, map.getContainer().clientWidth),
         duration: 300,
       });
       const rect = map.getContainer().getBoundingClientRect();
@@ -2785,6 +2848,13 @@ export function MapboxMap(props: MapboxMapProps) {
       map.off("dblclick", onDblClick);
     };
   }, [mapLoaded, onSelectVenue]);
+
+  const placePanelOpen = Boolean(eventPopup) || Boolean(selectedVenue && mapLoaded);
+  const onPlacePanelChangeRef = useRef(onPlacePanelChange);
+  onPlacePanelChangeRef.current = onPlacePanelChange;
+  useEffect(() => {
+    onPlacePanelChangeRef.current?.(placePanelOpen);
+  }, [placePanelOpen]);
 
   /** 3D overlay: full tier only, deferred until first idle (lighter boot). */
   const use3DOverlay =
@@ -3647,104 +3717,99 @@ export function MapboxMap(props: MapboxMapProps) {
           {mapUxHint}
         </div>
       )}
-      {/* Game join/info card, anchored to the tapped game's screen position. */}
-      {eventPopup && containerRef.current && (
-        <div
-          className="absolute inset-0 pointer-events-auto"
-          onClick={() => setEventPopup(null)}
-        >
-          <div
-            className="absolute"
-            style={{ left: eventPopup.point.x, top: eventPopup.point.y }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <GameEventPopup
-              game={eventPopup.game}
-              viewerCoords={userCoords}
-              onNavigateTo={onNavigateTo}
-              onClose={() => {
-                // A shown route deliberately outlives this popup — the route chip's ✕ clears it.
-                setEventPopup(null);
-              }}
-              onJoin={onJoinGame}
-              onLeave={onLeaveGame}
-              onOpenMessages={onOpenMessagesForGame}
-              joined={
-                joinedSet.has(eventPopup.game.id) ||
-                (Boolean(currentUserId) && eventPopup.game.created_by === currentUserId)
-              }
-              isHost={
-                Boolean(currentUserId) &&
-                (hostSet.has(eventPopup.game.id) ||
-                  eventPopup.game.created_by === currentUserId)
-              }
-              isSubstitute={substituteSet.has(eventPopup.game.id)}
-              isGuest={!currentUserId}
-              onRequestSignIn={() => void props.ensureSession?.("players")}
-              onDeleteHostedGame={onDeleteHostedGame}
-              onStartHostedGame={onStartHostedGame}
-              onEndHostedGame={onEndHostedGame}
-            />
-          </div>
-        </div>
-      )}
+      {/*
+        The place panels. A game or a venue opens into the same panel: the whole
+        screen on a phone, the left half of the window beside the live map on a
+        wider one. `AnimatePresence` lets each slide or fade out when it closes.
+      */}
+      <AnimatePresence>
+        {eventPopup ? (
+          <GameEventPopup
+            key="game-panel"
+            game={eventPopup.game}
+            viewerCoords={userCoords}
+            onNavigateTo={onNavigateTo}
+            onClose={() => {
+              // A shown route deliberately outlives this panel — the route chip's ✕ clears it.
+              setEventPopup(null);
+            }}
+            onBack={
+              eventPopup.fromVenue
+                ? () => {
+                    const venue = eventPopup.fromVenue!;
+                    setEventPopup(null);
+                    venueInteractionTsRef.current = Date.now();
+                    onSelectVenue(venue);
+                  }
+                : undefined
+            }
+            backLabel={eventPopup.fromVenue ? `Back to ${venueDisplayName(eventPopup.fromVenue)}` : undefined}
+            onJoin={onJoinGame}
+            onLeave={onLeaveGame}
+            onOpenMessages={onOpenMessagesForGame}
+            joined={
+              joinedSet.has(eventPopup.game.id) ||
+              (Boolean(currentUserId) && eventPopup.game.created_by === currentUserId)
+            }
+            isHost={
+              Boolean(currentUserId) &&
+              (hostSet.has(eventPopup.game.id) ||
+                eventPopup.game.created_by === currentUserId)
+            }
+            isSubstitute={substituteSet.has(eventPopup.game.id)}
+            isGuest={!currentUserId}
+            onRequestSignIn={() => void props.ensureSession?.("players")}
+            onDeleteHostedGame={onDeleteHostedGame}
+            onStartHostedGame={onStartHostedGame}
+            onEndHostedGame={onEndHostedGame}
+          />
+        ) : null}
+      </AnimatePresence>
 
-      {/* Centered venue modal: action-first, with in-app OSM/Wikidata details (ℹ️). */}
-      {selectedVenue && mapLoaded && (
-        <VenueInfoPopup
-          venue={selectedVenue}
-          open
-          gamesNearby={gamesAtSelectedVenue}
-          gamesNearbyRing={gamesNearSelectedVenue}
-          notesAtVenue={notesAtSelectedVenue}
-          onOpenNote={(note) => {
-            onSelectVenue(null);
-            setVenuePopupPoint(null);
-            onOpenNoteThread?.(note);
-          }}
-          joinedGameIds={joinedSet}
-          currentUserId={currentUserId}
-          ensureSession={props.ensureSession ? () => props.ensureSession!("review") : undefined}
-          viewerCoords={userCoords}
-          onNavigateTo={onNavigateTo}
-          onJoinGame={onJoinGame}
-          onLeaveGame={onLeaveGame}
-          onOpenChat={(g) => {
-            // The messenger sheet sits at z-[90] and this modal at z-[2000] — leaving the
-            // modal up opened the chat behind it, which read as a dead button.
-            onOpenMessagesForGame?.(g);
-            onSelectVenue(null);
-            setVenuePopupPoint(null);
-          }}
-          onOpenGameDetails={(g) => {
-            onSelectVenue(null);
-            setVenuePopupPoint(null);
-            openGameCard(g, gameCardAnchor(g));
-          }}
-          onStartHostedGame={onStartHostedGame}
-          onEndHostedGame={onEndHostedGame}
-          onDeleteHostedGame={onDeleteHostedGame}
-          onClose={() => {
-            // A shown route deliberately outlives this modal — the route chip's ✕ clears it.
-            onSelectVenue(null);
-            setVenuePopupPoint(null);
-          }}
-          onCreateGame={(venue) => {
-            onCreateGameAtVenue?.(venue, venuePopupPoint ?? undefined);
-            onSelectVenue(null);
-            setVenuePopupPoint(null);
-          }}
-          onCreateNote={
-            onCreateNoteAtVenue
-              ? (venue) => {
-                  onCreateNoteAtVenue(venue, venuePopupPoint ?? undefined);
-                  onSelectVenue(null);
-                  setVenuePopupPoint(null);
-                }
-              : undefined
-          }
-        />
-      )}
+      <AnimatePresence>
+        {selectedVenue && mapLoaded ? (
+          <VenueInfoPopup
+            key="venue-panel"
+            venue={selectedVenue}
+            open
+            gamesNearby={gamesAtSelectedVenue}
+            gamesNearbyRing={gamesNearSelectedVenue}
+            notesAtVenue={notesAtSelectedVenue}
+            onOpenNote={(note) => {
+              onSelectVenue(null);
+              onOpenNoteThread?.(note);
+            }}
+            joinedGameIds={joinedSet}
+            currentUserId={currentUserId}
+            ensureSession={props.ensureSession ? () => props.ensureSession!("review") : undefined}
+            viewerCoords={userCoords}
+            onNavigateTo={onNavigateTo}
+            onJoinGame={onJoinGame}
+            onLeaveGame={onLeaveGame}
+            onOpenChat={(g) => {
+              // The messenger sheet stacks above this panel; close the panel so the
+              // chat is what you are looking at when you come back from it.
+              onOpenMessagesForGame?.(g);
+              onSelectVenue(null);
+            }}
+            onOpenGameDetails={(g) => {
+              const fromVenue = selectedVenue;
+              onSelectVenue(null);
+              openGameCard(g, gameCardAnchor(g), fromVenue);
+            }}
+            onStartHostedGame={onStartHostedGame}
+            onEndHostedGame={onEndHostedGame}
+            onDeleteHostedGame={onDeleteHostedGame}
+            onClose={() => {
+              // A shown route deliberately outlives this panel — the route chip's ✕ clears it.
+              onSelectVenue(null);
+            }}
+            // App checks the session, then swaps this panel for the create form.
+            onCreateGame={onCreateGameAtVenue ? (venue) => onCreateGameAtVenue(venue) : undefined}
+            onCreateNote={onCreateNoteAtVenue ? (venue) => onCreateNoteAtVenue(venue) : undefined}
+          />
+        ) : null}
+      </AnimatePresence>
 
       {/* Chooser modal listing all games stacked at one location. */}
       {colocatedModalGames && colocatedModalGames.length > 0 && (

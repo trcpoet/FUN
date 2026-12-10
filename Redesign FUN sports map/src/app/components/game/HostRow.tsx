@@ -40,7 +40,7 @@ export function HostRow({ game, onOpenProfile, className }: HostRowProps) {
         </AvatarFallback>
       </Avatar>
       <span className="min-w-0 flex-1 text-left">
-        <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+        <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
           Host
         </span>
         <span className="block truncate text-[13px] font-semibold text-slate-100">{name}</span>

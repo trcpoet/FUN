@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
-  X,
   MapPin,
   Navigation,
   Share2,
@@ -11,6 +10,7 @@ import {
   ExternalLink,
   KeyRound,
   Lock,
+  Plus,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "./ui/utils";
@@ -31,9 +31,6 @@ import {
 } from "../../lib/api";
 import { useRouteDirections } from "../../hooks/useRouteDirections";
 import type { NavigateToOptions } from "../../lib/directions";
-import { useModalA11y } from "../../hooks/useModalA11y";
-import { usePressAnimation } from "../../hooks/usePressAnimation";
-import { glassMessengerPanel } from "../styles/glass";
 import {
   prettyLabel,
   formatCoords,
@@ -41,11 +38,13 @@ import {
   directionsHref,
   nextEnrichKey,
   osmHref,
+  venueDisplayName,
 } from "../lib/venueInfoHelpers";
 import type { VenueGameRow, VenueGoogleDetails, VenuePhoto } from "../../lib/api";
 import { deleteVenuePhoto, fetchVenuePhotos, fetchVenueReviews, reportVenuePhoto } from "../../lib/venueSocial";
 import type { VenuePhotoRow } from "../../lib/venueSocial";
 import { mergeVenuePhotos } from "../lib/venuePhotos";
+import { satelliteSnapshotUrl } from "../../lib/staticMap";
 import { VenuePhotoCarousel } from "./venue/VenuePhotoCarousel";
 import { VenuePhotoUploadPanel } from "./venue/VenuePhotoUploadPanel";
 import { VenueOpenChip } from "./venue/VenueOpenChip";
@@ -58,21 +57,23 @@ import { GoogleMapsLinkButton } from "./GoogleMapsLinkButton";
 import { GameActionBar } from "./game/GameActionBar";
 import { GameStatusChip } from "./game/GameStatusChip";
 import { gameViewerRole } from "../lib/gameViewerRole";
+import { PlacePanel, PanelBarButton } from "./place/PlacePanel";
+import { MetaLine } from "./cards/MetaLine";
+import { DetailSection } from "./cards/DetailRow";
 
 /**
- * One card, four tabs.
+ * A venue, in the place panel: full screen on a phone, the left half of the
+ * window on a wider screen with the map live beside it.
  *
- * This used to be two screens: a compact card, and a separate "details" view
- * behind an ℹ️ pill with its own Back button. Six kinds of content across two
- * screens meant the photos, the rating, the facts and the reviews were all one
- * tap and one context switch away, and the card had two headers. Merged, with
- * the tab strip doing the work — four labels still fit a phone, where one long
- * stacked scroll would not.
+ * One page, four tabs. Above the tabs is everything that decides whether you
+ * would go — photo, name, how far, open or not, rating, and the actions — and
+ * the main action, starting a game here, stays in reach: a sticky bar at the
+ * bottom, or a card beside the content when the panel is wide.
  */
 type Tab = "games" | "notes" | "reviews" | "about";
 
 type VenueInfoPopupProps = {
-  /** Whether the modal is mounted/visible. */
+  /** Whether the venue's data should load. The panel is mounted only while open. */
   open: boolean;
   venue: VenueSelection;
   /**
@@ -89,15 +90,16 @@ type VenueInfoPopupProps = {
   /**
    * Notes left at this venue. They intentionally have no pin of their own — a note marker
    * is a DOM element and would cover the venue's GL icon and swallow its click — so this
-   * modal is the only place they can be read.
+   * panel is the only place they can be read.
    */
   notesAtVenue?: MapNoteRow[];
   /** Open a note's comment thread. */
   onOpenNote?: (note: MapNoteRow) => void;
   joinedGameIds?: Set<string>;
   onClose: () => void;
+  /** Start a game here. The caller checks the session, then swaps this panel for the form. */
   onCreateGame?: (venue: VenueSelection) => void;
-  /** Leave a note at this venue. Same shape as onCreateGame; App opens the same sheet. */
+  /** Leave a note at this venue. Same shape as onCreateGame; App opens the same form. */
   onCreateNote?: (venue: VenueSelection) => void;
   /** Join a specific game at this venue (unlock chat). */
   onJoinGame?: (game: GameRow) => void;
@@ -106,15 +108,14 @@ type VenueInfoPopupProps = {
   /** Open messenger for a game (user should already be joined for chat). */
   onOpenChat?: (game: GameRow) => void;
   /**
-   * Open a listed game's full card. Games absorbed by this venue's composite pin have no pin
-   * of their own, so without this the card — walk time, roster, Start/End/Delete — is only
-   * reachable while the game happens to sit inside the live strip's 3-hour window.
+   * Open a listed game's own panel. Games absorbed by this venue's composite pin have no pin
+   * of their own, so without this the game — walk time, roster, Start/End/Delete — is only
+   * reachable while it happens to sit inside the live strip's 3-hour window.
    */
   onOpenGameDetails?: (game: GameRow) => void;
   /**
    * Host-only controls for games listed here. Without these a host could see their own game
-   * at a venue but had no way to start, end or delete it — the map popup was the only place
-   * those existed.
+   * at a venue but had no way to start, end or delete it.
    */
   onStartHostedGame?: (game: GameRow) => Promise<void> | void;
   onEndHostedGame?: (game: GameRow) => Promise<void> | void;
@@ -129,16 +130,11 @@ type VenueInfoPopupProps = {
   ensureSession?: () => Promise<boolean>;
 };
 
-/** Same button, but sitting on the hero image — needs its own scrim to stay legible. */
-const HERO_ICON_BTN =
-  "p-2 rounded-full bg-slate-950/70 text-slate-200 backdrop-blur-md hover:bg-slate-900/90 hover:text-white " +
-  "transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40";
-
 /**
  * One game in the venue's list.
  *
  * A live game is the thing a player most wants to spot, so it gets the loudest treatment the
- * card has: an emerald pulse chip, matching the LIVE badge used on the recommended-games list
+ * list has: an emerald tile, matching the LIVE badge used on the recommended-games list
  * and the map's live tone.
  */
 function GameListRow({
@@ -172,7 +168,7 @@ function GameListRow({
   const filled = game.participant_count ?? 0;
   const total = game.spots_needed;
 
-  // No `hostGameIds` here — the venue modal only ever receives `currentUserId`, so the role
+  // No `hostGameIds` here — the venue panel only ever receives `currentUserId`, so the role
   // helper falls back to `created_by`, the same test the live strip uses.
   const role = gameViewerRole(game, {
     currentUserId,
@@ -180,63 +176,45 @@ function GameListRow({
     nowMs: now,
   });
 
-  // The whole row opens the game's card, because for a game absorbed by this venue's pin
-  // there is no other way in. Same shape as the messenger's inbox rows: a role="button"
-  // container with the action strip stopping propagation so its buttons still fire.
-  const openDetails = onOpenDetails ? () => onOpenDetails(game) : undefined;
-
+  // The row opens the game, because for a game absorbed by this venue's pin there is no other
+  // way in. The opener is its own button and the actions sit beside it, not inside it: a
+  // button inside a role="button" row is two controls fighting over one click, and screen
+  // readers announced the row as one control with the actions unreachable.
   return (
-    <li
-      role={openDetails ? "button" : undefined}
-      tabIndex={openDetails ? 0 : undefined}
-      onClick={openDetails}
-      onKeyDown={
-        openDetails
-          ? (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                openDetails();
-              }
-            }
-          : undefined
-      }
-      aria-label={openDetails ? `${game.title || "Pickup"} — open game details` : undefined}
-      className={
-        "flex flex-wrap items-center gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2 py-2 outline-none" +
-        (openDetails
-          ? " cursor-pointer transition-colors hover:border-cyan-300/20 hover:bg-white/[0.055] focus-visible:ring-2 focus-visible:ring-cyan-500/40"
-          : "")
-      }
-    >
-      <span
-        className={
-          "flex size-10 shrink-0 items-center justify-center rounded-2xl text-2xl " +
-          (live ? "bg-emerald-500/12" : "bg-violet-500/10")
-        }
-        aria-hidden
-      >
-        {getSportIconEmoji(game.sport)}
-      </span>
-
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-1.5">
-          <span className="truncate text-sm font-medium text-slate-100">
-            {game.title || "Pickup"}
+    <li className="rounded-xl bg-surface-1">
+      <div className="flex items-start gap-3 p-3">
+        <button
+          type="button"
+          onClick={onOpenDetails ? () => onOpenDetails(game) : undefined}
+          disabled={!onOpenDetails}
+          aria-label={`${game.title || "Pickup"} — open game`}
+          className="flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left transition-colors enabled:hover:text-white disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          <span
+            className={cn(
+              "flex size-11 shrink-0 items-center justify-center rounded-xl text-2xl",
+              live ? "bg-emerald-500/12" : "bg-violet-500/10",
+            )}
+            aria-hidden
+          >
+            {getSportIconEmoji(game.sport)}
           </span>
-          <GameStatusChip game={game} nowMs={now} size="xs" />
-        </p>
-        <p className="mt-0.5 truncate text-[11px] text-slate-500">
-          {formatVenueGameTimerSummary(game, now)}
-          {distanceLabel ? ` · ${distanceLabel}` : ""}
-        </p>
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-[15px] font-semibold text-slate-100">{game.title || "Pickup"}</span>
+              <GameStatusChip game={game} nowMs={now} size="xs" />
+            </span>
+            <span className="mt-1 block truncate font-mono text-xs tracking-tight text-slate-400">
+              {formatVenueGameTimerSummary(game, now)}
+              {distanceLabel ? ` · ${distanceLabel} mi` : ""}
+            </span>
+            <span className="mt-0.5 block font-mono text-xs tabular-nums tracking-tight text-slate-400">
+              {filled}/{total} in
+            </span>
+          </span>
+        </button>
       </div>
-
-      <span className="shrink-0 text-[11px] font-semibold tabular-nums text-slate-400" aria-label={`${filled} of ${total} spots filled`}>
-        {filled}/{total}
-      </span>
-
-      {/* Buttons keep their own meaning — without this the row would swallow every one. */}
-      <span onClick={(e) => e.stopPropagation()} className="contents">
+      <div className="flex flex-wrap items-center justify-end gap-1.5 px-3 pb-3">
         <GameActionBar
           game={game}
           role={role}
@@ -244,24 +222,54 @@ function GameListRow({
           onJoin={onJoin}
           onLeave={onLeave}
           onChat={onChat}
-          onOpenDetails={onOpenDetails}
           onStart={onStart}
           onEnd={onEnd}
           onDelete={onDelete}
         />
-      </span>
+      </div>
     </li>
   );
 }
 
-/**
- * Centered venue modal with two views inside one surface:
- *  - "actions" (default): open games, per-sport Join/Chat, Directions, Create game.
- *  - "details": OSM facts (chips/hours/operator/website) + lazy Wikidata hero/description.
- *
- * Wikidata enrichment (/api/venue-enrich) is fired ONLY when the details view first
- * opens — never on mount — so the common action-first flow stays cheap.
- */
+/** A pill in the action row under the title — Google Maps' Directions / Save / Share row. */
+function ActionPill({
+  icon: Icon,
+  children,
+  onClick,
+  href,
+  primary = false,
+  label,
+}: {
+  icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+  children: React.ReactNode;
+  onClick?: () => void;
+  href?: string;
+  primary?: boolean;
+  label?: string;
+}) {
+  const className = cn(
+    "inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold transition-colors",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+    primary
+      ? "bg-primary text-primary-foreground shadow-[var(--glow-md)] hover:bg-primary-container"
+      : "bg-surface-2 text-slate-100 hover:bg-surface-3",
+  );
+  if (href) {
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" className={className} aria-label={label}>
+        <Icon className="size-4" aria-hidden />
+        {children}
+      </a>
+    );
+  }
+  return (
+    <button type="button" onClick={onClick} className={className} aria-label={label}>
+      <Icon className="size-4" aria-hidden />
+      {children}
+    </button>
+  );
+}
+
 export function VenueInfoPopup({
   open,
   venue,
@@ -286,13 +294,12 @@ export function VenueInfoPopup({
   ensureSession,
 }: VenueInfoPopupProps) {
   const reduceMotion = useReducedMotion();
-  const panelRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("games");
   const [details, setDetails] = useState<VenueSelection>(venue);
   /**
-   * Hours, website and the hero now arrive from the single-row read rather than
+   * Hours, website and the hero arrive from the single-row read rather than
    * riding along on every pin in the viewport (see osmVenueColumns.ts). That is
-   * ~300ms after open, so the card says so instead of rearranging itself.
+   * ~300ms after open, so the panel says so instead of rearranging itself.
    */
   const [detailsLoading, setDetailsLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now());
@@ -306,7 +313,7 @@ export function VenueInfoPopup({
   const [googleDetails, setGoogleDetails] = useState<VenueGoogleDetails | null>(null);
   const [userPhotos, setUserPhotos] = useState<VenuePhotoRow[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
-  /** "Played here" — our own DB, so it loads with the card rather than on a tab. */
+  /** "Played here" — our own DB, so it loads with the panel rather than on a tab. */
   const [playedHere, setPlayedHere] = useState<VenueGameRow[]>([]);
   const [playedHereLoading, setPlayedHereLoading] = useState(true);
   /** FUN's own rating aggregate for the header line. One row, not the list. */
@@ -318,7 +325,7 @@ export function VenueInfoPopup({
   const [saved, setSaved] = useState<boolean | null>(null);
   const [savingVenue, setSavingVenue] = useState(false);
 
-  // Reset per-venue state if the selected venue changes while the modal stays mounted.
+  // Reset per-venue state if the selected venue changes while the panel stays mounted.
   useEffect(() => {
     // Open on whichever tab actually has something in it: a venue with notes and no games
     // would otherwise greet you with an empty list.
@@ -349,9 +356,6 @@ export function VenueInfoPopup({
     return () => window.clearInterval(id);
   }, []);
 
-  // Focus trap + Escape + focus restore (replaces the manual Escape handler).
-  useModalA11y(panelRef, open, onClose);
-
   // Lightweight load on open: full OSM row (+ any already-cached hero/description).
   // This is a direct table read, NOT the /api/venue-enrich call.
   useEffect(() => {
@@ -369,12 +373,12 @@ export function VenueInfoPopup({
     };
   }, [open, venue.id]);
 
-  // Lazy Wikidata enrichment — only the first time the details view is opened.
+  // Lazy Wikidata/Google enrichment — only once a tab that renders it is opened.
   //
-  // Driven by `enrichKey`, which only the open-details handler writes. Nothing
-  // this effect sets appears in its own dep array: an earlier version depended
-  // on a flag it set itself, so the re-render tore the effect down and the
-  // cleanup cancelled the in-flight fetch before it could ever resolve.
+  // Driven by `enrichKey`, which only the tab handler writes. Nothing this effect
+  // sets appears in its own dep array: an earlier version depended on a flag it
+  // set itself, so the re-render tore the effect down and the cleanup cancelled
+  // the in-flight fetch before it could ever resolve.
   useEffect(() => {
     if (!enrichKey) return;
     setEnriching(true);
@@ -407,10 +411,9 @@ export function VenueInfoPopup({
    * Arm the billed Google enrichment.
    *
    * `/api/venue-enrich` is a Places call, so it stays behind an explicit
-   * intent rather than firing on every venue tap. With the details view gone
-   * that intent is "opened the About or Reviews tab" — the only two places its
-   * output is rendered. The rating and open/closed in the header come from the
-   * `google_details` column already on the row, so the header needs nothing.
+   * intent rather than firing on every venue tap: opening the About or Reviews
+   * tab, the only two places its output is rendered. The rating and open/closed
+   * in the header come from the `google_details` column already on the row.
    */
   const armEnrichment = useCallback(() => {
     setEnrichKey((k) => (k ? k : nextEnrichKey(k, venue.id, "open-details")));
@@ -419,11 +422,11 @@ export function VenueInfoPopup({
   /**
    * "Played here" and the FUN rating aggregate.
    *
-   * Both read our own Postgres, not Google, so they load with the card rather
+   * Both read our own Postgres, not Google, so they load with the panel rather
    * than waiting for a tab: the rating belongs in the header, and the history
    * is the venue's most distinguishing fact. `getGamesAtVenue` swallows a
    * missing RPC, and `fetchVenueReviews` returns an empty summary the same way,
-   * so neither can break a card.
+   * so neither can break the panel.
    */
   useEffect(() => {
     if (!open) return;
@@ -486,7 +489,7 @@ export function VenueInfoPopup({
     };
   }, [open, venue.id]);
 
-  // Member photos load alongside enrichment, on the same open-details trigger.
+  // Member photos load alongside enrichment, on the same tab trigger.
   useEffect(() => {
     if (!enrichKey) return;
     let cancelled = false;
@@ -533,6 +536,11 @@ export function VenueInfoPopup({
 
   const osmLink = osmHref(details.id);
 
+  /**
+   * Add a photo. The upload form sits under the header rather than inside a tab:
+   * the hero's camera button is visible from every tab, and a form that only
+   * rendered on About meant tapping it from Games did nothing at all.
+   */
   const handleAddPhoto = async () => {
     if (ensureSession && !(await ensureSession())) return;
     setUploadOpen(true);
@@ -558,11 +566,7 @@ export function VenueInfoPopup({
     toast.success("Reported — thanks", { description: "We'll hide it if others agree." });
   };
 
-  const name = prettyLabel(details.name) ?? prettyLabel(details.wikidata_label);
-  const sportLabel = prettyLabel(details.sport);
-  const leisureLabel = prettyLabel(details.leisure);
-  const title =
-    name ?? (sportLabel && leisureLabel ? `${sportLabel} ${leisureLabel}` : sportLabel ?? leisureLabel ?? "Sports venue");
+  const title = venueDisplayName(details);
 
   /**
    * The type line under the name.
@@ -571,7 +575,7 @@ export function VenueInfoPopup({
    * centre arrives as "basketball;volleyball;climbing;martial_arts;gymnastics;
    * weightlifting;hiking;cycling" — which, printed whole, is a wall of text that
    * gets ellipsised mid-word and tells you nothing. Lead with two and count the
-   * rest; the full list is in the About tab's amenities.
+   * rest; the full list is in the About tab.
    */
   const sub = useMemo(() => {
     const sports = (details.sport ?? "")
@@ -589,26 +593,11 @@ export function VenueInfoPopup({
     return s || l || "Pickup games nearby";
   }, [details.sport, details.leisure]);
 
-  const operator = prettyLabel(details.operator);
   const websiteHref = normalizeWebsite(details.website);
   // Google's editorial summary is a real sentence about the place; Wikidata's
   // is usually a bare classifier ("sports venue in Texas"), so it plays backup.
   const description =
     googleDetails?.editorialSummary?.trim() || details.wikidata_description?.trim() || null;
-  // Chips and amenity rows now live in VenueFactGrid; this only decides whether
-  // to show the "nothing here yet" line, so it asks about the same inputs.
-  const hasAnyDetails = Boolean(
-    details.surface ||
-      details.lit ||
-      details.access ||
-      details.tags ||
-      googleDetails ||
-      operator ||
-      Boolean(details.opening_hours?.trim()) ||
-      websiteHref ||
-      description ||
-      gallery.length
-  );
 
   const totalGames = gamesNearby.length + gamesNearbyRing.length;
 
@@ -616,6 +605,12 @@ export function VenueInfoPopup({
   const venueEmoji = useMemo(
     () => venueSportEmoji(details.sport, details.leisure),
     [details.sport, details.leisure]
+  );
+
+  /** The venue from above, for a gallery nobody has added to yet. */
+  const satelliteHero = useMemo(
+    () => satelliteSnapshotUrl({ lat: details.center.lat, lng: details.center.lng }, "hero"),
+    [details.center.lat, details.center.lng]
   );
 
   /**
@@ -630,12 +625,6 @@ export function VenueInfoPopup({
     [details.access, details.leisure, details.name]
   );
 
-  /**
-   * Header summary — "0.4 mi away · 2 games · 1 note".
-   *
-   * Counts are tinted to match the map pin's badges and the tabs below (violet games, cyan
-   * notes), so the same colour means the same thing from pin to card without a legend.
-   */
   const viewerDistanceMiles = useMemo(() => {
     if (!viewerCoords) return null;
     const m = haversineDistanceMeters(
@@ -667,13 +656,8 @@ export function VenueInfoPopup({
     enabled: open && Boolean(viewerCoords),
   });
 
-  // One press scope per footer action — each animates its own element.
-  const showRoutePress = usePressAnimation();
-  const directionsPress = usePressAnimation();
-  const createGamePress = usePressAnimation();
-
   const handleShowRoute = () => {
-    // Hand over the route this popup already fetched for its ETA label — no second network call.
+    // Hand over the route this panel already fetched for its ETA label — no second network call.
     onNavigateTo?.(
       { lat: details.center.lat, lng: details.center.lng },
       { result: walkResult, label: title }
@@ -696,6 +680,7 @@ export function VenueInfoPopup({
     }
     try {
       await navigator.clipboard.writeText(text);
+      toast.success("Copied", { description: "The venue and its directions link are on your clipboard." });
     } catch {
       window.prompt("Copy this venue link:", mapsHref);
     }
@@ -707,493 +692,409 @@ export function VenueInfoPopup({
     if (next === "about" || next === "reviews") armEnrichment();
   };
 
-  const TAB_META: { key: Tab; label: string; count?: number; accent: string }[] = [
-    { key: "games", label: "Games", count: totalGames, accent: "violet" },
-    { key: "notes", label: "Notes", count: notesAtVenue.length, accent: "cyan" },
-    { key: "reviews", label: "Reviews", count: funReviews.count || undefined, accent: "amber" },
-    { key: "about", label: "About", accent: "slate" },
+  const canStartGame = Boolean(onCreateGame) && accessVerdict.canCreateGame;
+  const startGame = () => onCreateGame?.(details);
+  const leaveNote = () => onCreateNote?.(details);
+  const canRoute = Boolean(onNavigateTo && viewerCoords);
+
+  /** "0.4 mi · 9 min walk", or where it is when we don't know where you are. */
+  const whereLine =
+    viewerDistanceMiles != null
+      ? [
+          `${viewerDistanceMiles.toFixed(1)} mi away`,
+          walkLoading ? "working out the walk…" : walkSummary || null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : formatCoords(details.center.lat, details.center.lng);
+
+  const TAB_META: { key: Tab; label: string; count?: number }[] = [
+    { key: "games", label: "Games", count: totalGames },
+    { key: "notes", label: "Notes", count: notesAtVenue.length },
+    { key: "reviews", label: "Reviews", count: funReviews.count || undefined },
+    { key: "about", label: "About" },
   ];
 
-  const ACCENT: Record<string, { text: string; pill: string; ring: string; count: string }> = {
-    violet: {
-      text: "text-violet-100",
-      pill: "border-violet-400/50 bg-violet-500/20",
-      ring: "focus-visible:ring-violet-400/40",
-      count: "text-violet-200/80",
-    },
-    cyan: {
-      text: "text-cyan-100",
-      pill: "border-cyan-400/45 bg-cyan-400/12",
-      ring: "focus-visible:ring-cyan-400/40",
-      count: "text-cyan-200/80",
-    },
-    amber: {
-      text: "text-amber-100",
-      pill: "border-amber-400/45 bg-amber-400/15",
-      ring: "focus-visible:ring-amber-400/40",
-      count: "text-amber-200/80",
-    },
-    slate: {
-      text: "text-slate-100",
-      pill: "border-white/20 bg-white/[0.08]",
-      ring: "focus-visible:ring-white/30",
-      count: "text-slate-300",
-    },
-  };
+  const routeAction = canRoute ? (
+    <ActionPill icon={Navigation} onClick={handleShowRoute}>
+      Route
+    </ActionPill>
+  ) : (
+    <ActionPill icon={Navigation} href={mapsHref}>
+      Directions
+    </ActionPill>
+  );
+
+  const playHereLine =
+    totalGames > 0
+      ? `${totalGames} ${totalGames === 1 ? "game is" : "games are"} on here or close by. Join one, or start your own.`
+      : "No games here yet. Start one and players nearby see it on the map.";
 
   return (
-    <div
-      className="fixed inset-0 z-[2000] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onClick={onClose}
-    >
-      <motion.div
-        ref={panelRef}
-        tabIndex={-1}
-        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: 10 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: "easeOut" }}
-        className={glassMessengerPanel(
-          "relative flex w-full max-w-md max-h-[85vh] flex-col overflow-hidden rounded-2xl outline-none"
-        )}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/*
-          Photo strip. Full-bleed and short — the card has five other things to
-          fit above the tabs, and the old feature-sized hero was the reason the
-          details view existed at all. Works from `hero_image_url` on the row,
-          so it costs nothing until someone opens About and arms enrichment.
-        */}
-        <div className="relative shrink-0">
-          <VenuePhotoCarousel
-            compact
-            photos={gallery}
-            fallbackEmoji={venueEmoji}
-            title={title}
-            loading={enriching && gallery.length === 0}
-            onAddPhoto={() => void handleAddPhoto()}
-            onDeletePhoto={(photoId) => void handleDeletePhoto(photoId)}
-            onReportPhoto={(photoId) => void handleReportPhoto(photoId)}
-          />
-          <div className="absolute right-2 top-2 flex items-center gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleToggleSave();
-              }}
-              className={HERO_ICON_BTN}
-              aria-label={saved ? "Remove from saved" : "Save venue"}
-              aria-pressed={saved ?? false}
-              title={saved ? "Saved" : "Save"}
-            >
-              <Bookmark
-                className={cn("w-5 h-5", saved ? "fill-primary text-primary" : "")}
-                aria-hidden
-              />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleShare();
-              }}
-              className={HERO_ICON_BTN}
-              aria-label="Share venue"
-              title="Share"
-            >
-              <Share2 className="w-5 h-5" />
-            </button>
-            <button type="button" onClick={onClose} className={HERO_ICON_BTN} aria-label="Close">
-              <X className="w-5 h-5" />
-            </button>
+    <PlacePanel
+      kind="venue"
+      title={title}
+      onClose={onClose}
+      barActions={({ onImage }) => (
+        <>
+          <PanelBarButton
+            label={saved ? "Remove from saved" : "Save venue"}
+            pressed={saved ?? false}
+            onClick={() => void handleToggleSave()}
+            onImage={onImage}
+          >
+            <Bookmark className={cn("size-5", saved ? "fill-primary text-primary" : "")} aria-hidden />
+          </PanelBarButton>
+          <PanelBarButton label="Share venue" onClick={() => void handleShare()} onImage={onImage}>
+            <Share2 className="size-5" aria-hidden />
+          </PanelBarButton>
+        </>
+      )}
+      hero={
+        <VenuePhotoCarousel
+          variant="hero"
+          photos={gallery}
+          fallbackEmoji={venueEmoji}
+          fallbackImageUrl={satelliteHero}
+          title={title}
+          loading={enriching && gallery.length === 0}
+          onAddPhoto={() => void handleAddPhoto()}
+          onDeletePhoto={(photoId) => void handleDeletePhoto(photoId)}
+          onReportPhoto={(photoId) => void handleReportPhoto(photoId)}
+        />
+      }
+      aside={
+        <div className="space-y-4 rounded-xl bg-surface-1 p-5 shadow-[var(--glow-md)]">
+          <div>
+            <h3 className="font-display text-lg font-bold text-white">Play here</h3>
+            <p className="mt-1 text-sm leading-relaxed text-slate-400">{playHereLine}</p>
+          </div>
+          <div className="flex flex-col gap-2">
+            {canStartGame ? (
+              <ActionPill icon={Plus} onClick={startGame} primary>
+                Start a game here
+              </ActionPill>
+            ) : null}
+            {routeAction}
+            {onCreateNote ? (
+              <ActionPill icon={StickyNote} onClick={leaveNote}>
+                Leave a note
+              </ActionPill>
+            ) : null}
           </div>
         </div>
-
-        {/* Header. Everything that decides whether you would go, above the fold. */}
-        <div className="shrink-0 px-4 pb-3 pt-3">
-          <h2 className="truncate text-lg font-semibold text-white">{title}</h2>
-
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-slate-400">
-            <span className="truncate">{sub}</span>
-            {/* Renders nothing unless the hours can be answered honestly. */}
-            <VenueOpenChip
-              key={detailsLoading ? "loading" : "ready"}
-              spec={details.opening_hours}
-              googleOpenNow={googleDetails?.openNow ?? details.google_details?.openNow ?? null}
-              now={new Date(now)}
-            />
-          </p>
-
-          {/*
-            The lean map row carries nine columns; hours, google_details and the
-            rest arrive ~300ms later with fetchVenueById. Hold the space rather
-            than letting two lines pop in under the title.
-          */}
-          {detailsLoading ? (
-            <div className="mt-1.5 space-y-1.5" aria-hidden>
-              <div className="h-3 w-40 animate-pulse rounded bg-white/5" />
-              <div className="h-3 w-28 animate-pulse rounded bg-white/5" />
+      }
+      footer={
+        <div className="flex items-center gap-2">
+          <div className="flex-1 [&>*]:w-full">{routeAction}</div>
+          {canStartGame ? (
+            <div className="flex-[1.4] [&>*]:w-full">
+              <ActionPill icon={Plus} onClick={startGame} primary>
+                Start a game here
+              </ActionPill>
             </div>
           ) : null}
-
-          <VenueRatingLine
-            className="mt-1.5"
-            funRating={funReviews.avg}
-            funCount={funReviews.count}
-            googleRating={googleDetails?.rating ?? details.google_details?.rating ?? null}
-            googleCount={
-              googleDetails?.userRatingCount ?? details.google_details?.userRatingCount ?? null
-            }
-            onOpenReviews={() => selectTab("reviews")}
+        </div>
+      }
+    >
+      {/* Name, where, open or not, rating — everything that decides whether you would go. */}
+      <header className="pt-2">
+        <MetaLine icon={MapPin}>{whereLine}</MetaLine>
+        <h2 className="mt-2 font-display text-2xl font-bold leading-tight tracking-tight text-white @md:text-3xl">
+          {title}
+        </h2>
+        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-400">
+          <span>{sub}</span>
+          {/* Renders nothing unless the hours can be answered honestly. */}
+          <VenueOpenChip
+            key={detailsLoading ? "loading" : "ready"}
+            spec={details.opening_hours}
+            googleOpenNow={googleDetails?.openNow ?? details.google_details?.openNow ?? null}
+            now={new Date(now)}
           />
+        </p>
 
-          {/*
-            Distance and walk time together. They used to be 250 lines apart —
-            distance on the hero scrim, walk time down in the footer — and the
-            scrim showed distance INSTEAD of the venue type, so having a location
-            cost you the sport line entirely.
-          */}
-          {viewerDistanceMiles != null || walkSummary || walkLoading ? (
-            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[13px] text-slate-400">
-              {viewerDistanceMiles != null ? (
-                <span className="inline-flex items-center gap-1 tabular-nums">
-                  <MapPin className="size-3.5 shrink-0" aria-hidden />
-                  {viewerDistanceMiles.toFixed(1)} mi
+        {/*
+          The lean map row carries nine columns; hours, google_details and the
+          rest arrive ~300ms later with fetchVenueById. Hold the space rather
+          than letting lines pop in under the title.
+        */}
+        {detailsLoading ? (
+          <div className="mt-2 space-y-1.5" aria-hidden>
+            <div className="h-3 w-40 animate-pulse rounded bg-white/5" />
+          </div>
+        ) : null}
+
+        <VenueRatingLine
+          className="mt-2"
+          funRating={funReviews.avg}
+          funCount={funReviews.count}
+          googleRating={googleDetails?.rating ?? details.google_details?.rating ?? null}
+          googleCount={googleDetails?.userRatingCount ?? details.google_details?.userRatingCount ?? null}
+          onOpenReviews={() => selectTab("reviews")}
+        />
+      </header>
+
+      {/* The action row: where Google Maps puts Directions, Save and Share. */}
+      <div className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-hide @md:-mx-6 @md:px-6">
+        {routeAction}
+        {canRoute ? (
+          <GoogleMapsLinkButton href={mapsHref} className="rounded-full border-0 bg-surface-2 hover:bg-surface-3" />
+        ) : null}
+        {onCreateNote ? (
+          <ActionPill icon={StickyNote} onClick={leaveNote}>
+            Note
+          </ActionPill>
+        ) : null}
+        {websiteHref ? (
+          <ActionPill icon={Globe} href={websiteHref} label="Visit website (opens in a new tab)">
+            Website
+          </ActionPill>
+        ) : null}
+      </div>
+
+      {accessVerdict.advisory ? (
+        <div
+          className={cn(
+            "mt-4 flex items-start gap-2.5 rounded-xl px-3 py-2.5",
+            accessVerdict.tier === "restricted" ? "bg-amber-500/10 text-amber-300" : "bg-surface-1 text-slate-300",
+          )}
+        >
+          {accessVerdict.tier === "restricted" ? (
+            <KeyRound className="mt-0.5 size-4 shrink-0" aria-hidden />
+          ) : (
+            <Lock className="mt-0.5 size-4 shrink-0" aria-hidden />
+          )}
+          <div className="min-w-0">
+            <p className="text-sm font-medium leading-tight">{accessVerdict.advisory}</p>
+            {accessVerdict.advisoryDetail ? (
+              <p className="mt-0.5 text-xs leading-snug opacity-80">{accessVerdict.advisoryDetail}</p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {uploadOpen ? (
+        <div className="-mx-4 mt-2">
+          <VenuePhotoUploadPanel
+            venue={details}
+            onUploaded={(photo) => setUserPhotos((prev) => [photo, ...prev])}
+            onClose={() => setUploadOpen(false)}
+          />
+        </div>
+      ) : null}
+
+      {/* Tabs stay under the top bar while the panel scrolls. */}
+      <div
+        role="tablist"
+        aria-label="Venue"
+        className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 -mx-4 mt-6 flex border-b border-white/[0.08] bg-background/95 px-2 backdrop-blur-xl @md:-mx-6 @md:px-4"
+      >
+        {TAB_META.map(({ key, label, count }) => {
+          const selected = tab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              id={`venue-tab-${key}`}
+              aria-selected={selected}
+              aria-controls={`venue-panel-${key}`}
+              onClick={() => selectTab(key)}
+              className={cn(
+                "relative flex-1 cursor-pointer px-2 py-3 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50",
+                selected ? "text-white" : "text-slate-400 hover:text-slate-200",
+              )}
+            >
+              {label}
+              {count ? (
+                <span className={cn("ml-1.5 font-mono text-xs tabular-nums", selected ? "text-primary" : "text-slate-400")}>
+                  {count}
                 </span>
               ) : null}
-              {viewerDistanceMiles != null && (walkSummary || walkLoading) ? (
-                <span aria-hidden className="text-slate-600">·</span>
-              ) : null}
-              {walkLoading ? (
-                <span className="text-slate-500">calculating walk…</span>
-              ) : walkSummary ? (
-                <span className="tabular-nums">{walkSummary}</span>
-              ) : null}
-            </p>
-          ) : null}
-
-          {accessVerdict.advisory ? (
-            <div
-              className={`mt-2.5 flex items-start gap-2.5 rounded-xl px-3 py-2 ${
-                accessVerdict.tier === "restricted"
-                  ? "bg-amber-500/10 text-amber-300"
-                  : "bg-surface-1 text-slate-300"
-              }`}
-            >
-              {accessVerdict.tier === "restricted" ? (
-                <KeyRound className="mt-0.5 w-4 h-4 shrink-0" aria-hidden />
-              ) : (
-                <Lock className="mt-0.5 w-4 h-4 shrink-0" aria-hidden />
-              )}
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium leading-tight">{accessVerdict.advisory}</p>
-                {accessVerdict.advisoryDetail ? (
-                  <p className="mt-0.5 text-xs leading-snug opacity-80">
-                    {accessVerdict.advisoryDetail}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {/* One action row, where Share used to be on the hero and Directions in the footer. */}
-          <div className="mt-3 flex items-center gap-2">
-            {onNavigateTo && viewerCoords ? (
-              <motion.button
-                {...showRoutePress}
-                type="button"
-                initial={{ scale: 1 }}
-                onClick={handleShowRoute}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-surface-2 px-3 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:bg-surface-3 cursor-pointer"
-              >
-                <Navigation className="w-4 h-4" aria-hidden />
-                Route
-              </motion.button>
-            ) : (
-              <motion.a
-                {...directionsPress}
-                href={mapsHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                initial={{ scale: 1 }}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-surface-2 px-3 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:bg-surface-3 cursor-pointer"
-              >
-                <Navigation className="w-4 h-4" aria-hidden />
-                Directions
-              </motion.a>
-            )}
-            {onNavigateTo && viewerCoords ? <GoogleMapsLinkButton href={mapsHref} /> : null}
-            {onCreateGame && accessVerdict.canCreateGame ? (
-              <motion.button
-                {...createGamePress}
-                type="button"
-                initial={{ scale: 1 }}
-                onClick={() => {
-                  onCreateGame(details);
-                  onClose();
-                }}
-                className="inline-flex flex-1 items-center justify-center rounded-full bg-primary px-3 py-2.5 text-sm font-semibold text-primary-foreground shadow-[var(--glow-md)] transition hover:bg-primary-container cursor-pointer"
-              >
-                Start game
-              </motion.button>
-            ) : null}
-            {onCreateNote ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onCreateNote(details);
-                  onClose();
-                }}
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-surface-2 text-slate-300 transition-colors hover:bg-surface-3 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-                aria-label="Leave a note at this venue"
-                title="Leave a note"
-              >
-                <StickyNote className="size-4" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Tabs + scrolling body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1rem,env(safe-area-inset-bottom))] scrollbar-hide">
-          <div
-            role="tablist"
-            aria-label="Venue"
-            className="sticky top-0 z-10 -mx-1 flex items-center gap-1 rounded-xl bg-surface-1/95 p-1 backdrop-blur"
-          >
-            {TAB_META.map(({ key, label, count, accent }) => {
-              const selected = tab === key;
-              const a = ACCENT[accent];
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  id={`venue-tab-${key}`}
-                  aria-selected={selected}
-                  aria-controls={`venue-panel-${key}`}
-                  onClick={() => selectTab(key)}
-                  className={
-                    "relative flex-1 cursor-pointer rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 " +
-                    a.ring +
-                    " " +
-                    (selected ? a.text : "text-slate-400 hover:text-slate-200")
-                  }
-                >
-                  {selected ? (
-                    <motion.span
-                      layoutId="venue-tab-indicator"
-                      transition={
-                        reduceMotion
-                          ? { duration: 0 }
-                          : { type: "spring", stiffness: 420, damping: 34 }
-                      }
-                      className={"absolute inset-0 -z-10 rounded-lg border " + a.pill}
-                      aria-hidden
-                    />
-                  ) : null}
-                  {label}
-                  {count ? (
-                    <span className={"ml-1 tabular-nums " + (selected ? a.count : "text-slate-500")}>
-                      {count}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-
-          {tab === "games" ? (
-            <div id="venue-panel-games" role="tabpanel" aria-labelledby="venue-tab-games" className="pt-3">
-              {gamesNearby.length > 0 || gamesNearbyRing.length > 0 ? (
-                <div className="space-y-3">
-                  {gamesNearby.length > 0 ? (
-                    <div className="space-y-2">
-                      {gamesNearbyRing.length > 0 ? (
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                          At this venue
-                        </p>
-                      ) : null}
-                      {gamesNearby.map((game) => (
-                        <GameListRow
-                          key={game.id}
-                          game={game}
-                          now={now}
-                          joined={joinedGameIds.has(game.id)}
-                          currentUserId={currentUserId}
-                          onJoin={onJoinGame}
-                          onLeave={onLeaveGame}
-                          onChat={onOpenChat}
-                          onOpenDetails={onOpenGameDetails}
-                          onStart={onStartHostedGame}
-                          onEnd={onEndHostedGame}
-                          onDelete={onDeleteHostedGame}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                  {gamesNearbyRing.length > 0 ? (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                        Nearby
-                      </p>
-                      {gamesNearbyRing.map((game) => (
-                        <GameListRow
-                          key={game.id}
-                          game={game}
-                          now={now}
-                          distanceLabel={distanceMiles(game)}
-                          joined={joinedGameIds.has(game.id)}
-                          currentUserId={currentUserId}
-                          onJoin={onJoinGame}
-                          onLeave={onLeaveGame}
-                          onChat={onOpenChat}
-                          onOpenDetails={onOpenGameDetails}
-                          onStart={onStartHostedGame}
-                          onEnd={onEndHostedGame}
-                          onDelete={onDeleteHostedGame}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="py-2 text-sm text-slate-500">No games here yet.</p>
-              )}
-
-              <VenuePlayedHere
-                rows={playedHere}
-                loading={playedHereLoading}
-                className="mt-4 border-t border-white/[0.06] pt-3"
-              />
-            </div>
-          ) : null}
-
-          {tab === "notes" ? (
-            <div id="venue-panel-notes" role="tabpanel" aria-labelledby="venue-tab-notes" className="pt-3">
-              {notesAtVenue.length > 0 ? (
-                <ul className="space-y-2">
-                  {notesAtVenue.map((note) => (
-                    <li key={note.id}>
-                      <button
-                        type="button"
-                        onClick={() => onOpenNote?.(note)}
-                        disabled={!onOpenNote}
-                        className="w-full rounded-xl bg-surface-1 px-3 py-2.5 text-left transition-colors enabled:hover:bg-surface-2 disabled:cursor-default"
-                      >
-                        <p className="line-clamp-3 text-sm leading-relaxed text-slate-200">
-                          {note.body}
-                        </p>
-                        <p className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-                          <span>{noteVisibilityLabel(note.visibility)}</span>
-                          <span aria-hidden className="text-slate-700">·</span>
-                          <span>{noteCreatedLabel(note.created_at)}</span>
-                          {note.comment_count ? (
-                            <>
-                              <span aria-hidden className="text-slate-700">·</span>
-                              <span>
-                                {note.comment_count}{" "}
-                                {note.comment_count === 1 ? "reply" : "replies"}
-                              </span>
-                            </>
-                          ) : null}
-                        </p>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="py-2 text-sm text-slate-500">No notes here yet.</p>
-              )}
-            </div>
-          ) : null}
-
-          {/* Reviews and the open comment thread are both people talking about the
-              venue, so they share a tab and the strip stays at four labels. */}
-          {tab === "reviews" ? (
-            <div id="venue-panel-reviews" role="tabpanel" aria-labelledby="venue-tab-reviews" className="-mx-4 pt-1">
-              <VenueReviewsSection
-                venue={details}
-                currentUserId={currentUserId}
-                ensureSession={ensureSession}
-              />
-              <VenueCommentsSection
-                venue={details}
-                currentUserId={currentUserId}
-                ensureSession={ensureSession}
-              />
-            </div>
-          ) : null}
-
-          {tab === "about" ? (
-            <div id="venue-panel-about" role="tabpanel" aria-labelledby="venue-tab-about" className="-mx-4 pt-1">
-              <VenueFactGrid venue={details} google={googleDetails} />
-
-              {description ? (
-                <p className="mt-3 px-4 text-sm leading-relaxed text-slate-300">{description}</p>
-              ) : enriching ? (
-                <div className="mt-3 space-y-2 px-4" aria-hidden>
-                  <div className="h-3 w-full animate-pulse rounded bg-white/5" />
-                  <div className="h-3 w-2/3 animate-pulse rounded bg-white/5" />
-                </div>
-              ) : !hasAnyDetails ? (
-                <p className="mt-3 px-4 text-sm text-slate-500">
-                  No extra details for this court yet.
-                </p>
-              ) : null}
-
-              {websiteHref ? (
-                <div className="mt-4 px-4">
-                  <a
-                    href={websiteHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-surface-2 px-3 py-2.5 text-sm font-medium text-slate-100 transition-colors hover:bg-surface-3 cursor-pointer"
-                  >
-                    <Globe className="w-4 h-4 text-primary" aria-hidden />
-                    Visit website
-                    <ExternalLink className="w-3.5 h-3.5 opacity-60" aria-hidden />
-                  </a>
-                </div>
-              ) : null}
-
-              {uploadOpen ? (
-                <VenuePhotoUploadPanel
-                  venue={details}
-                  onUploaded={(photo) => setUserPhotos((prev) => [photo, ...prev])}
-                  onClose={() => setUploadOpen(false)}
+              {selected ? (
+                <motion.span
+                  layoutId="venue-tab-underline"
+                  transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 34 }}
+                  className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-primary"
+                  aria-hidden
                 />
               ) : null}
+            </button>
+          );
+        })}
+      </div>
 
-              {/* Fix-it-at-the-source: most facts above come from OSM, and editing
-                  there is the only way they ever improve. */}
-              {osmLink ? (
-                <div className="mt-3 px-4">
-                  <a
-                    href={osmLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs text-slate-400 transition-colors hover:text-slate-200"
-                  >
-                    <MapPin className="h-3.5 w-3.5" aria-hidden />
-                    View on OpenStreetMap
-                    <ExternalLink className="h-3 w-3 opacity-60" aria-hidden />
-                  </a>
+      {tab === "games" ? (
+        <div id="venue-panel-games" role="tabpanel" aria-labelledby="venue-tab-games" className="pt-4">
+          {gamesNearby.length > 0 || gamesNearbyRing.length > 0 ? (
+            <div className="space-y-5">
+              {gamesNearby.length > 0 ? (
+                <div className="space-y-2">
+                  {gamesNearbyRing.length > 0 ? (
+                    <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                      At this venue
+                    </h3>
+                  ) : null}
+                  <ul className="space-y-2">
+                    {gamesNearby.map((game) => (
+                      <GameListRow
+                        key={game.id}
+                        game={game}
+                        now={now}
+                        joined={joinedGameIds.has(game.id)}
+                        currentUserId={currentUserId}
+                        onJoin={onJoinGame}
+                        onLeave={onLeaveGame}
+                        onChat={onOpenChat}
+                        onOpenDetails={onOpenGameDetails}
+                        onStart={onStartHostedGame}
+                        onEnd={onEndHostedGame}
+                        onDelete={onDeleteHostedGame}
+                      />
+                    ))}
+                  </ul>
                 </div>
               ) : null}
-
-              {/* Attribution — a licence requirement, not decoration. */}
-              <p className="mt-4 px-4 text-[10px] text-slate-400">
-                Data © OpenStreetMap contributors{details.wikidata ? " · Wikidata" : ""}
-                {googleDetails || details.google_details ? " · Places data © Google" : ""}
+              {gamesNearbyRing.length > 0 ? (
+                <div className="space-y-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">Nearby</h3>
+                  <ul className="space-y-2">
+                    {gamesNearbyRing.map((game) => (
+                      <GameListRow
+                        key={game.id}
+                        game={game}
+                        now={now}
+                        distanceLabel={distanceMiles(game)}
+                        joined={joinedGameIds.has(game.id)}
+                        currentUserId={currentUserId}
+                        onJoin={onJoinGame}
+                        onLeave={onLeaveGame}
+                        onChat={onOpenChat}
+                        onOpenDetails={onOpenGameDetails}
+                        onStart={onStartHostedGame}
+                        onEnd={onEndHostedGame}
+                        onDelete={onDeleteHostedGame}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="rounded-xl bg-surface-1 px-4 py-5">
+              <p className="text-sm font-semibold text-white">No games here yet</p>
+              <p className="mt-1 text-sm text-slate-400">
+                {canStartGame
+                  ? "Start one and the players around here will see it on the map."
+                  : "Check the access note above before planning a game here."}
               </p>
+              {canStartGame ? (
+                <div className="mt-3">
+                  <ActionPill icon={Plus} onClick={startGame} primary>
+                    Start a game here
+                  </ActionPill>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          <VenuePlayedHere rows={playedHere} loading={playedHereLoading} className="mt-6 pt-1" />
+        </div>
+      ) : null}
+
+      {tab === "notes" ? (
+        <div id="venue-panel-notes" role="tabpanel" aria-labelledby="venue-tab-notes" className="pt-4">
+          {notesAtVenue.length > 0 ? (
+            <ul className="space-y-2">
+              {notesAtVenue.map((note) => (
+                <li key={note.id}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenNote?.(note)}
+                    disabled={!onOpenNote}
+                    className="w-full rounded-xl bg-surface-1 px-4 py-3 text-left transition-colors enabled:hover:bg-surface-2 disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  >
+                    <p className="line-clamp-3 text-[15px] leading-relaxed text-slate-200">{note.body}</p>
+                    <p className="mt-1.5 flex items-center gap-1.5 font-mono text-xs tracking-tight text-slate-400">
+                      <span>{noteVisibilityLabel(note.visibility)}</span>
+                      <span aria-hidden className="text-slate-700">·</span>
+                      <span>{noteCreatedLabel(note.created_at)}</span>
+                      {note.comment_count ? (
+                        <>
+                          <span aria-hidden className="text-slate-700">·</span>
+                          <span>
+                            {note.comment_count} {note.comment_count === 1 ? "reply" : "replies"}
+                          </span>
+                        </>
+                      ) : null}
+                    </p>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="rounded-xl bg-surface-1 px-4 py-5">
+              <p className="text-sm text-slate-400">No notes here yet.</p>
+              {onCreateNote ? (
+                <div className="mt-3">
+                  <ActionPill icon={StickyNote} onClick={leaveNote}>
+                    Leave the first note
+                  </ActionPill>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* Reviews and the open comment thread are both people talking about the
+          venue, so they share a tab and the strip stays at four labels. */}
+      {tab === "reviews" ? (
+        <div id="venue-panel-reviews" role="tabpanel" aria-labelledby="venue-tab-reviews" className="-mx-4 pt-1">
+          <VenueReviewsSection venue={details} currentUserId={currentUserId} ensureSession={ensureSession} />
+          <VenueCommentsSection venue={details} currentUserId={currentUserId} ensureSession={ensureSession} />
+        </div>
+      ) : null}
+
+      {tab === "about" ? (
+        <div id="venue-panel-about" role="tabpanel" aria-labelledby="venue-tab-about" className="space-y-6 pt-5">
+          {description ? (
+            <DetailSection title="Overview" id="venue-overview-heading">
+              <p className="text-[15px] leading-relaxed text-slate-300">{description}</p>
+            </DetailSection>
+          ) : enriching ? (
+            <div className="space-y-2" aria-hidden>
+              <div className="h-3 w-full animate-pulse rounded bg-white/5" />
+              <div className="h-3 w-2/3 animate-pulse rounded bg-white/5" />
             </div>
           ) : null}
+
+          <VenueFactGrid venue={details} google={googleDetails} websiteHref={websiteHref} />
+
+          {/* Fix-it-at-the-source: most facts above come from OSM, and editing
+              there is the only way they ever improve. */}
+          {osmLink ? (
+            <a
+              href={osmLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs text-slate-400 transition-colors hover:text-slate-200"
+            >
+              <MapPin className="size-3.5" aria-hidden />
+              View on OpenStreetMap
+              <ExternalLink className="size-3 opacity-60" aria-hidden />
+            </a>
+          ) : null}
+
+          {/* Attribution — a licence requirement, not decoration. */}
+          <p className="text-[10px] text-slate-400">
+            Data © OpenStreetMap contributors{details.wikidata ? " · Wikidata" : ""}
+            {googleDetails || details.google_details ? " · Places data © Google" : ""}
+            {satelliteHero && gallery.length === 0 ? " · Imagery © Mapbox" : ""}
+          </p>
         </div>
-      </motion.div>
-    </div>
+      ) : null}
+    </PlacePanel>
   );
 }

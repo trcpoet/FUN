@@ -177,10 +177,11 @@ export function GameActionBar({
               disabled={busy !== null}
               aria-busy={busy === "join"}
               className={cn(
-                "col-span-2 inline-flex h-10 items-center justify-center gap-2 rounded-lg text-white text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-60 disabled:pointer-events-none",
+                // Dark text on a light fill: white on emerald-600 was 3.8:1, under AA for this size.
+                "col-span-2 inline-flex h-11 items-center justify-center gap-2 rounded-full text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-60 disabled:pointer-events-none",
                 isFull
-                  ? "bg-amber-600/80 hover:bg-amber-500 focus-visible:ring-amber-500/40"
-                  : "bg-emerald-600 hover:bg-emerald-500 focus-visible:ring-emerald-500/40",
+                  ? "bg-amber-400 text-slate-950 hover:bg-amber-300 focus-visible:ring-amber-300/50"
+                  : "bg-primary text-primary-foreground shadow-[var(--glow-md)] hover:bg-primary-container focus-visible:ring-primary/50",
               )}
             >
               <span className="inline-flex items-center gap-2">
@@ -308,7 +309,7 @@ export function GameActionBar({
             onClick={runJoin}
             disabled={busy !== null}
             aria-busy={busy === "join"}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-amber-600/90 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-500 disabled:opacity-60 disabled:pointer-events-none"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-300 disabled:opacity-60 disabled:pointer-events-none"
           >
             {busy === "join" ? "Joining…" : isFull ? "Waitlist" : "Join"}
           </button>
@@ -324,7 +325,7 @@ export function GameActionBar({
           <button
             type="button"
             onClick={() => onChat(game)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-teal-600/90 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-teal-500"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-teal-300 px-2.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-teal-200"
           >
             <MessageCircle className="h-3.5 w-3.5" aria-hidden />
             Chat

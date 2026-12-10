@@ -10,6 +10,26 @@ export function prettyLabel(s: string | undefined | null): string | null {
   return raw.replace(/_/g, " ").replace(/\s+/g, " ");
 }
 
+/**
+ * What to call a venue: its name, else "Basketball pitch" from its sport and kind,
+ * else "Sports venue". The panel's title, its "Back to …" label and the create
+ * form's prefilled spot name all use this, so a venue is called one thing.
+ */
+export function venueDisplayName(venue: {
+  name?: string | null;
+  wikidata_label?: string | null;
+  sport?: string | null;
+  leisure?: string | null;
+}): string {
+  const name = prettyLabel(venue.name) ?? prettyLabel(venue.wikidata_label);
+  if (name) return name;
+  const sport = prettyLabel(venue.sport?.split(";")[0]);
+  const leisure = prettyLabel(venue.leisure);
+  if (sport && leisure) return `${sport.charAt(0).toUpperCase()}${sport.slice(1)} ${leisure}`;
+  const one = sport ?? leisure;
+  return one ? `${one.charAt(0).toUpperCase()}${one.slice(1)}` : "Sports venue";
+}
+
 /** Surface tag → Sentence-case label (e.g. "artificial_turf" → "Artificial turf"). */
 export function formatSurface(value: string | undefined | null): string | null {
   const v = prettyLabel(value);
