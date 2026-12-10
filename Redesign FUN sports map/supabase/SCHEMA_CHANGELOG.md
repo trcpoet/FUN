@@ -1,5 +1,16 @@
 # Schema changelog
 
+## 2026-12-10 — Hosts edit a game after posting
+
+`20261210100000_update_game.sql`.
+
+`create_game` was the only way to set a game's time, size, name, description and who could
+join, so a host who got the time wrong had to delete the game — chat and players with it —
+and post it again. `update_game` changes those fields in place for the host, under the same
+checks `create_game` makes, and tells everyone in the game (`game_updated`) when the time,
+the length or the place moves. The pin and the sport stay as they were. See
+`MIGRATION_ORDER.md` for the rules it enforces.
+
 ## 2026-12-10 — Guests can save shop products
 
 `20261210130000_shop_guest_saves.sql`.

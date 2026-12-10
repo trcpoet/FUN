@@ -364,6 +364,8 @@ export default function App() {
   const [createGameSource, setCreateGameSource] = useState<CreateLocationSource>("pin");
   /** The venue the create panel was opened from, for its "Back to <venue>" arrow. */
   const [createFromVenue, setCreateFromVenue] = useState<VenueSelection | null>(null);
+  /** The game the create form is editing, when the host pressed Edit on it. */
+  const [editingGame, setEditingGame] = useState<GameRow | null>(null);
   /** The map's venue or game panel is open (reported by MapboxMap). */
   const [mapPlacePanelOpen, setMapPlacePanelOpen] = useState(false);
   const narrowViewport = useIsNarrowViewport();
@@ -1176,6 +1178,8 @@ export default function App() {
           mapCameraRequest={mapCameraRequest}
           gamePopupRequest={gamePopupRequest}
           onMapLongPress={async (lat, lng) => {
+            // An edit keeps its pin where players agreed to come.
+            if (editingGame && createGameOpen) return;
             if (!(await ensureSession("create"))) return;
             // With the create panel already open (beside the map on a wide screen), this
             // moves its pin: the form keeps what was typed, because it only resets when it opens.
@@ -1219,6 +1223,16 @@ export default function App() {
           }}
           draftPin={createGameOpen ? (createGameCoords ?? effectiveUserCoords ?? null) : null}
           onPlacePanelChange={setMapPlacePanelOpen}
+          onEditGame={(game) => {
+            setEditingGame(game);
+            setCreateGameCoords({ lat: game.lat, lng: game.lng });
+            setCreateGameLocationLabel(game.location_label?.trim() || null);
+            setCreateGameSource("pin");
+            setCreateFromVenue(null);
+            setCreateGamePrefill(null);
+            setCreateGameKind("game");
+            setCreateGameOpen(true);
+          }}
           centerOnUserTrigger={centerOnUserTrigger}
           enable3D={true}
           userAvatarUrl={avatarUrl ?? null}
@@ -1503,26 +1517,55 @@ export default function App() {
           if (!next) {
             setCreateGamePrefill(null);
             setCreateFromVenue(null);
+            setEditingGame(null);
           }
         }}
         userCoords={createGameCoords ?? effectiveUserCoords}
         locationLabel={createGameLocationLabel}
         locationSource={createGameSource}
         onBack={
-          createFromVenue
+          editingGame
             ? () => {
-                const venue = createFromVenue;
+                const game = editingGame;
                 setCreateGameOpen(false);
-                setCreateFromVenue(null);
-                setSelectedVenue(venue);
+                setEditingGame(null);
+                openGamePopupNonceRef.current += 1;
+                setGamePopupRequest({ nonce: openGamePopupNonceRef.current, gameId: game.id });
               }
-            : undefined
+            : createFromVenue
+              ? () => {
+                  const venue = createFromVenue;
+                  setCreateGameOpen(false);
+                  setCreateFromVenue(null);
+                  setSelectedVenue(venue);
+                }
+              : undefined
         }
-        backLabel={createFromVenue ? `Back to ${venueDisplayName(createFromVenue)}` : undefined}
+        backLabel={
+          editingGame
+            ? `Back to ${editingGame.title?.trim() || "the game"}`
+            : createFromVenue
+              ? `Back to ${venueDisplayName(createFromVenue)}`
+              : undefined
+        }
+        editGame={editingGame}
         prefill={createGamePrefill}
         initialKind={createGameKind}
         onSuccess={async (gameId) => {
           setCreateGameOpen(false);
+          if (editingGame) {
+            // Back to the game, showing what was saved once the refetch brings the row.
+            setEditingGame(null);
+            refetchGames();
+            if (gameId) {
+              openGamePopupNonceRef.current += 1;
+              setGamePopupRequest({ nonce: openGamePopupNonceRef.current, gameId });
+            }
+            toast.success("Game updated", {
+              description: "Everyone in it is told when the time, length or place changes.",
+            });
+            return;
+          }
           // Auto-post a "Rematch from <title>" system message in the new game's chat.
           const rematchSourceTitle = createGamePrefill?.rematchOfTitle;
           if (gameId && rematchSourceTitle) {

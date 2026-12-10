@@ -32,8 +32,11 @@ import {
   createMapNote,
   getActiveHostedGamesCount,
   suggestLocationLabel,
+  updateGame,
   type NearbySimilarGame,
 } from "../../lib/api";
+import { parseRequirements } from "../lib/gameFilters";
+import { isGameLive } from "../../lib/mapGameTimer";
 import { getSportsForPicker, filterSportsByQuery, sportEmojiFor } from "../../lib/sportDisplay";
 import { POPULAR_SPORT_LABELS } from "../../lib/sportsCatalog";
 import {
@@ -49,6 +52,7 @@ import {
   MIN_DURATION_MIN,
   MAX_DURATION_MIN,
   visibilityLabelToEnum,
+  visibilityEnumToLabel,
   type GameRequirementsPayload,
   type VisibilityLabel,
 } from "../../lib/gamePreferenceOptions";
@@ -118,6 +122,11 @@ export type CreateGameModalProps = {
   /** "← Back to <venue>" when the form was opened from a venue's panel. */
   onBack?: () => void;
   backLabel?: string;
+  /**
+   * Edit a game the viewer hosts instead of creating one: the form opens filled in,
+   * saves through `update_game`, and keeps the pin and the sport where they are.
+   */
+  editGame?: GameRow | null;
 };
 
 const ALL_SPORTS = getSportsForPicker();
@@ -203,6 +212,7 @@ export function CreateGameModal({
   initialKind = "game",
   onBack,
   backLabel,
+  editGame = null,
 }: CreateGameModalProps) {
   const closeModal = useCallback(() => onOpenChange(false), [onOpenChange]);
   const narrow = useIsNarrowViewport();
@@ -221,8 +231,8 @@ export function CreateGameModal({
   /**
    * The same flag, readable synchronously. The prefill and the "snap to the sport's
    * default" effect run in one pass when the form opens; the snap effect's closure
-   * still sees the old `false`, so without this it overwrote a rematch's length with
-   * the default.
+   * still sees the old `false`, so without this it overwrote a rematch's or an
+   * edited game's length with the default.
    */
   const durationDirtyRef = useRef(false);
   const setDurationDirty = useCallback((v: boolean) => {
@@ -264,6 +274,45 @@ export function CreateGameModal({
   const spotNameEditedRef = useRef(false);
 
   useEffect(() => {
+    if (open && editGame) {
+      // Editing: everything comes from the game as it is now.
+      const g = editGame;
+      const rules = parseRequirements(g.requirements);
+      const rawReq = (g.requirements ?? {}) as Record<string, unknown>;
+      const school = typeof rawReq.school === "string" ? rawReq.school : "";
+      setCreateKind("game");
+      setTitle(g.title ?? "");
+      setDescription(g.description ?? "");
+      setSport(g.sport);
+      setSportQuery("");
+      setSpots(g.spots_needed);
+      const start = g.starts_at ? new Date(g.starts_at) : null;
+      setDateTime(start && !Number.isNaN(start.getTime()) ? format(start, "yyyy-MM-dd'T'HH:mm") : "");
+      setError(null);
+      setErrorField(null);
+      const visibility = visibilityEnumToLabel(g.visibility);
+      setReq({
+        ...emptyGameRequirements(),
+        skillLevel: rules.skillLevel,
+        ageRange: rules.ageRange,
+        matchType: rules.matchType === "Any" ? emptyGameRequirements().matchType : rules.matchType,
+        visibility,
+        school,
+      });
+      setPlayerPrefsOpen(
+        rules.skillLevel !== "Any" ||
+          rules.ageRange !== "Any" ||
+          (rules.matchType !== "Any" && rules.matchType !== emptyGameRequirements().matchType) ||
+          Boolean(school),
+      );
+      setNearbyGames([]);
+      setShowWarning(false);
+      setDurationMin(clampDuration(g.duration_minutes ?? 90));
+      setDurationDirty(true);
+      spotNameEditedRef.current = Boolean(g.location_label?.trim());
+      setSpotName(g.location_label?.trim() ?? "");
+      return;
+    }
     if (open) {
       setCreateKind(initialKind);
       const initialSport = prefill?.sport?.trim() || (ALL_SPORTS[0]?.id ?? "Basketball");
@@ -291,7 +340,7 @@ export function CreateGameModal({
       spotNameEditedRef.current = false;
       setSpotName(locationLabel?.trim() ?? "");
     }
-  }, [open, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, prefill, editGame?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Name the spot. A venue already has one; a dropped pin gets its address, like
@@ -327,7 +376,11 @@ export function CreateGameModal({
     setDurationMin(clampDuration(defaultDurationForSport(sport)));
   }, [sport, durationDirty, open]);
 
-  const clampSpots = (n: number): number => Math.max(MIN_SPOTS, Math.min(MAX_SPOTS, n));
+  /** Editing never drops the roster below the people already in — the server refuses it too. */
+  const minSpots = editGame ? Math.max(MIN_SPOTS, editGame.participant_count ?? 0) : MIN_SPOTS;
+  const clampSpots = (n: number): number => Math.max(minSpots, Math.min(Math.max(MAX_SPOTS, minSpots), n));
+  /** A live game's start is history: the form shows it but cannot move it. */
+  const startLocked = editGame ? isGameLive(editGame, Date.now()) || editGame.status === "live" : false;
 
   const filteredSports = useMemo(() => {
     if (sportQuery.trim()) return filterSportsByQuery(ALL_SPORTS, sportQuery);
@@ -428,10 +481,75 @@ export function CreateGameModal({
     if (createKind !== "game" || submittingRef.current) return;
     submittingRef.current = true;
     try {
-      await submitGame();
+      if (editGame) await submitEdit(editGame);
+      else await submitGame();
     } finally {
       submittingRef.current = false;
     }
+  };
+
+  /**
+   * Save an edit. No hosting-limit or duplicate checks — the game already exists —
+   * and the server re-checks everything that matters (host only, not finished,
+   * no start in the past, never fewer spots than players in).
+   */
+  const submitEdit = async (game: GameRow) => {
+    let startsAt: string | null = game.starts_at;
+    if (!startLocked) {
+      if (!dateTime.trim()) {
+        setError("Pick a date and time for the game.");
+        setErrorField("when");
+        return;
+      }
+      const d = new Date(dateTime.trim());
+      if (Number.isNaN(d.getTime())) {
+        setError("Please enter a valid date and time.");
+        setErrorField("when");
+        return;
+      }
+      // The form works in whole minutes; an unchanged start must not read as "moved".
+      const moved = !game.starts_at || Math.abs(d.getTime() - Date.parse(game.starts_at)) >= 60_000;
+      if (moved && d.getTime() < Date.now()) {
+        setError("Pick a date and time in the future.");
+        setErrorField("when");
+        return;
+      }
+      startsAt = moved ? d.toISOString() : game.starts_at;
+    }
+
+    setLoading(true);
+    setSubmitStage("creating");
+    setError(null);
+    setErrorField(null);
+    const { error: err } = await updateGame({
+      gameId: game.id,
+      title: title.trim() || game.title,
+      description: description.trim() || null,
+      startsAt,
+      durationMinutes: clampDuration(durationMin),
+      spotsNeeded: spots,
+      visibility: visibilityLabelToEnum(req.visibility),
+      // Collapsed preferences leave whatever the game already stores (rematch links included).
+      requirements: playerPrefsOpen
+        ? {
+            ...((game.requirements ?? {}) as Record<string, unknown>),
+            skillLevel: req.skillLevel,
+            ageRange: req.ageRange,
+            matchType: req.matchType,
+            visibility: req.visibility,
+            school: req.school.trim() ? req.school.trim() : null,
+          }
+        : null,
+      locationLabel: spotName.trim() || null,
+    });
+    setLoading(false);
+    setSubmitStage(null);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    onOpenChange(false);
+    onSuccess(game.id);
   };
 
   const submitGame = async () => {
@@ -581,13 +699,14 @@ export function CreateGameModal({
       title: title.trim() || "Pickup game",
       sport,
       spots_needed: spots,
-      participant_count: 1,
-      spots_remaining: Math.max(0, spots - 1),
-      substitute_count: 0,
+      participant_count: editGame?.participant_count ?? 1,
+      spots_remaining: Math.max(0, spots - (editGame?.participant_count ?? 1)),
+      substitute_count: editGame?.substitute_count ?? 0,
       starts_at: start && !Number.isNaN(start.getTime()) ? start.toISOString() : null,
       created_by: null,
       created_at: new Date(nowMs).toISOString(),
-      status: "open",
+      status: editGame?.status ?? "open",
+      live_started_at: editGame?.live_started_at ?? null,
       duration_minutes: durationMin,
       visibility: visibilityLabelToEnum(req.visibility),
       location_label: spotName.trim() || null,
@@ -596,10 +715,14 @@ export function CreateGameModal({
       lat: userCoords.lat,
       lng: userCoords.lng,
     };
-  }, [userCoords, dateTime, title, sport, spots, durationMin, req.visibility, spotName, description, nowMs]);
+  }, [userCoords, dateTime, title, sport, spots, durationMin, req.visibility, spotName, description, nowMs, editGame]);
 
   const isGame = createKind === "game";
-  const submitLabel = isGame
+  const submitLabel = editGame
+    ? loading
+      ? "Saving…"
+      : "Save changes"
+    : isGame
     ? submitStage === "checking"
       ? "Checking the area…"
       : submitStage === "creating"
@@ -630,15 +753,17 @@ export function CreateGameModal({
     </p>
   ) : null;
 
-  const locationHint =
-    locationSource === "here"
+  const locationHint = editGame
+    ? "The pin stays where players agreed to come — you can rename the spot."
+    : locationSource === "here"
       ? "Using your current location."
       : narrow
         ? "To use another spot, close this and press and hold the map there."
         : "Press and hold anywhere on the map to move the pin. What you've typed stays.";
 
-  const spotKindLabel =
-    locationSource === "venue"
+  const spotKindLabel = editGame
+    ? "Game spot"
+    : locationSource === "venue"
       ? "Venue"
       : locationSource === "here"
         ? "Your location"
@@ -649,7 +774,7 @@ export function CreateGameModal({
   return (
     <PlacePanel
       kind="create"
-      title={isGame ? "New game" : "New note"}
+      title={editGame ? "Edit game" : isGame ? "New game" : "New note"}
       onClose={closeModal}
       onBack={onBack}
       backLabel={backLabel}
@@ -674,8 +799,9 @@ export function CreateGameModal({
       }
     >
       <div className="mx-auto max-w-2xl space-y-7 pt-2">
-        <h2 className="sr-only">{isGame ? "New game" : "New note"}</h2>
-        {/* Game or note. */}
+        <h2 className="sr-only">{editGame ? "Edit game" : isGame ? "New game" : "New note"}</h2>
+        {/* Game or note. An edit is always a game. */}
+        {editGame ? null : (
         <div
           role="radiogroup"
           aria-label="What to create"
@@ -700,6 +826,7 @@ export function CreateGameModal({
             </button>
           ))}
         </div>
+        )}
 
         {/* Where — the pin, its name, and how to move it. */}
         <section aria-labelledby="create-where-heading" className="flex flex-wrap gap-4 rounded-xl bg-surface-1 p-3">
@@ -744,7 +871,7 @@ export function CreateGameModal({
               </p>
             ) : null}
             <p className="flex items-start gap-1.5 text-xs leading-snug text-slate-400">
-              {!narrow && locationSource !== "here" ? (
+              {!narrow && locationSource !== "here" && !editGame ? (
                 <Move className="mt-0.5 size-3.5 shrink-0 text-primary/80" aria-hidden />
               ) : null}
               {locationHint}
@@ -777,7 +904,15 @@ export function CreateGameModal({
           </>
         ) : (
           <>
-            {/* Sport — a grid you can see, not a 140px list. */}
+            {/* Sport — a grid you can see, not a 140px list. Fixed once people have joined. */}
+            {editGame ? (
+              <FormSection icon={Trophy} title="Sport" hint="The sport stays as it was — people joined for it.">
+                <p className="inline-flex items-center gap-2 rounded-xl bg-surface-1 px-3 py-2 text-[15px] font-semibold text-slate-100">
+                  <span aria-hidden>{sportEmojiFor(sport)}</span>
+                  {sport}
+                </p>
+              </FormSection>
+            ) : (
             <FormSection icon={Trophy} title="Sport">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500" aria-hidden />
@@ -826,14 +961,22 @@ export function CreateGameModal({
                 <p className="text-xs text-slate-400">No sport matches — use it as typed above.</p>
               ) : null}
             </FormSection>
+            )}
 
             {/* When — the common case is one tap; the calendar is there for the rest. */}
             <FormSection
               icon={Clock}
               title="When"
-              hint="Players need a real start time."
+              hint={startLocked ? "This game has started, so its start can't move." : "Players need a real start time."}
               sectionRef={whenSectionRef}
             >
+              {startLocked ? (
+                <p className="flex min-h-11 items-center gap-3 rounded-xl bg-surface-1 px-3 text-[15px] text-slate-300">
+                  <CalendarDays className="size-4 shrink-0 text-slate-400" aria-hidden />
+                  {whenTriggerLabel}
+                </p>
+              ) : (
+              <>
               <div className="flex flex-wrap gap-2">
                 {QUICK_START_PRESETS.map(({ label, minutes }) => (
                   <TogglePill key={minutes} pressed={false} onClick={() => applyQuickStart(minutes)}>
@@ -907,6 +1050,8 @@ export function CreateGameModal({
                   </div>
                 </PopoverContent>
               </Popover>
+              </>
+              )}
             </FormSection>
 
             {/* Duration */}
@@ -957,7 +1102,11 @@ export function CreateGameModal({
             <FormSection
               icon={Users}
               title="Players"
-              hint={`Up to ${MAX_SPOTS}. Once it's full, more people can still join as subs.`}
+              hint={
+                editGame
+                  ? `${minSpots} already in — the roster can't go below that. Raising it moves people off the waitlist.`
+                  : `Up to ${MAX_SPOTS}. Once it's full, more people can still join as subs.`
+              }
             >
               <div className="flex items-center gap-3">
                 <button
@@ -965,7 +1114,7 @@ export function CreateGameModal({
                   className="inline-flex size-11 items-center justify-center rounded-xl bg-surface-2 text-slate-100 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-40"
                   aria-label="One fewer player"
                   onClick={() => setSpots((s) => clampSpots(s - 1))}
-                  disabled={spots <= MIN_SPOTS}
+                  disabled={spots <= minSpots}
                 >
                   <Minus className="size-4" aria-hidden />
                 </button>
@@ -977,14 +1126,14 @@ export function CreateGameModal({
                   className="inline-flex size-11 items-center justify-center rounded-xl bg-surface-2 text-slate-100 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-40"
                   aria-label="One more player"
                   onClick={() => setSpots((s) => clampSpots(s + 1))}
-                  disabled={spots >= MAX_SPOTS}
+                  disabled={spots >= Math.max(MAX_SPOTS, minSpots)}
                 >
                   <Plus className="size-4" aria-hidden />
                 </button>
                 <RangeSlider
                   className="flex-1"
-                  min={MIN_SPOTS}
-                  max={MAX_SPOTS}
+                  min={minSpots}
+                  max={Math.max(MAX_SPOTS, minSpots)}
                   step={1}
                   value={spots}
                   onValueChange={(n) => setSpots(clampSpots(n))}

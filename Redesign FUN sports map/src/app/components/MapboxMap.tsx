@@ -318,6 +318,8 @@ type MapboxMapProps = {
   draftPin?: { lat: number; lng: number } | null;
   /** Whether the venue or game panel is open, so App can make room for it. */
   onPlacePanelChange?: (open: boolean) => void;
+  /** The host pressed Edit on a game's panel. */
+  onEditGame?: (game: GameRow) => void;
   /** When this value changes, map flies to user location. */
   centerOnUserTrigger?: number;
   /** True while OpenStreetMap (Overpass) venue fetch is in progress. */
@@ -371,6 +373,7 @@ export function MapboxMap(props: MapboxMapProps) {
     onCreateNoteAtVenue,
     draftPin = null,
     onPlacePanelChange,
+    onEditGame,
     centerOnUserTrigger,
     onVenuesFetchLoadingChange,
     mapMinuteEpoch = 0,
@@ -3758,6 +3761,14 @@ export function MapboxMap(props: MapboxMapProps) {
             onDeleteHostedGame={onDeleteHostedGame}
             onStartHostedGame={onStartHostedGame}
             onEndHostedGame={onEndHostedGame}
+            onEdit={
+              onEditGame
+                ? (g) => {
+                    setEventPopup(null);
+                    onEditGame(g);
+                  }
+                : undefined
+            }
           />
         ) : null}
       </AnimatePresence>
