@@ -1,8 +1,8 @@
 # Schema changelog
 
-## 2026-12-10 — Hosts edit a game after posting (pending)
+## 2026-12-10 — Hosts edit a game after posting
 
-`20261210100000_update_game.sql` — not applied yet.
+`20261210100000_update_game.sql`.
 
 `create_game` was the only way to set a game's time, size, name, description and who could
 join, so a host who got the time wrong had to delete the game — chat and players with it —

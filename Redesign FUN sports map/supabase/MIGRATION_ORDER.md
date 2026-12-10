@@ -660,8 +660,7 @@ is done.
   hidden from anon), then confirmed over `/rest/v1` as a guest. The images are the
   illustrated `art:` paths the seed now writes until product photos exist.
 
-- **`20261210100000_update_game.sql` — ⏳ PENDING. Apply before merging the "hosts edit a
-  game" PR**, then record it with `migration repair --status applied 20261210100000`.
+- **`20261210100000_update_game.sql` — ✅ APPLIED 2026-12-10.**
   Adds `public.update_game(...)`: the host changes a game's name, description, start,
   length, roster size, visibility, preferences and place name in place. Host only; refused
   once the game has finished; a new start must be in the future and a live game's start
@@ -678,6 +677,13 @@ is done.
   open/full recomputed, notifications only for time/length/place and never to the host, a
   live game's end runs from `live_started_at`, finished games refused, and `anon` has no
   EXECUTE.
+
+  Rehearsed on production before applying, inside a rolled-back transaction on a throwaway
+  game made by `create_game`: a non-host, a past start and a 1-spot roster were refused; a
+  new time, length, place and roster saved with `ends_at` recomputed, the earliest
+  substitute promoted and the game full, and the 3 others in it notified but not the host; a
+  roster-only edit notified nobody. After applying: EXECUTE for `authenticated` and
+  `service_role` only, and over `/rest/v1` a guest gets `42501` on `update_game`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
