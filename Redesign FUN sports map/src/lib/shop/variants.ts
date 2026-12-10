@@ -18,12 +18,14 @@ export function colorwayInStock(c: ShopColorway): boolean {
 }
 
 /**
- * Which color to open on: the one a link asked for (`?color=<id>`), if it exists;
- * otherwise the first with stock; otherwise the first.
+ * Which color to open on: the one a link asked for (`?color=<id or name>` — a card
+ * links with the color name its swatch shows), if it exists; otherwise the first
+ * with stock; otherwise the first.
  */
-export function initialColorwayIndex(product: Pick<ShopProduct, "colorways">, requestedId?: string | null): number {
-  if (requestedId) {
-    const i = product.colorways.findIndex((c) => c.id === requestedId);
+export function initialColorwayIndex(product: Pick<ShopProduct, "colorways">, requested?: string | null): number {
+  if (requested) {
+    const wanted = requested.trim().toLowerCase();
+    const i = product.colorways.findIndex((c) => c.id === requested || c.name.toLowerCase() === wanted);
     if (i >= 0) return i;
   }
   const firstInStock = product.colorways.findIndex(colorwayInStock);

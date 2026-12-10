@@ -14,7 +14,7 @@ import { shopImageUrl } from "../../../lib/api";
 import { parseArtPath } from "../../../lib/shop/art";
 import { ProductIllustration } from "./art/ProductIllustration";
 import { formatPrice, percentOff } from "../../../lib/shop/money";
-import type { ColorFamily, Swatch } from "../../../lib/shop/types";
+import type { ColorFamily } from "../../../lib/shop/types";
 import { cn } from "../ui/utils";
 
 /** The swatch a shopper sees for a color family in the filter list. */
@@ -199,31 +199,6 @@ export function PriceTag({
             −{pct}%
           </span>
         </>
-      ) : null}
-    </span>
-  );
-}
-
-/** Up to five color dots and a "+n" — how many colors a card comes in. */
-export function SwatchDots({ swatches, className }: { swatches: Swatch[]; className?: string }) {
-  if (swatches.length <= 1) return null;
-  const shown = swatches.slice(0, 5);
-  return (
-    <span className={cn("inline-flex items-center gap-1", className)}>
-      <span className="sr-only">{`${swatches.length} colors`}</span>
-      {shown.map((s) => (
-        <span
-          key={s.name}
-          aria-hidden
-          title={s.name}
-          className="size-3 rounded-full border border-white/25"
-          style={{ background: s.hex }}
-        />
-      ))}
-      {swatches.length > shown.length ? (
-        <span aria-hidden className="text-[10px] text-slate-400">
-          +{swatches.length - shown.length}
-        </span>
       ) : null}
     </span>
   );

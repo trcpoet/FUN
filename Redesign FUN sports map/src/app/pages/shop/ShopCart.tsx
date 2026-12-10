@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { useAuth } from "../../contexts/AuthContext";
 import { useQuery } from "../../../hooks/useCachedQuery";
 import { useShopCart } from "../../../hooks/useShopCart";
-import { fetchShopVariantLines, startCheckout } from "../../../lib/api";
+import { startCheckout } from "../../../lib/api";
+import { SHOP_LINES_TTL_MS, shopQueries } from "../../../lib/shop/shopQueries";
 import { checkoutItems, priceCart, type PricedCartLine } from "../../../lib/shop/cart";
 import { formatPrice } from "../../../lib/shop/money";
 import { amountToFreeShipping, shippingOptions } from "../../../lib/shop/shipping";
@@ -104,15 +105,8 @@ export default function ShopCart() {
   const [gate, setGate] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
 
-  const ids = cart.items.map((i) => i.variantId).sort();
-  const linesQuery = useQuery(
-    ids.length > 0 ? { key: `shop:lines:${ids.join(",")}`, fetch: async () => {
-      const { data, error } = await fetchShopVariantLines(ids);
-      if (error) throw error;
-      return data;
-    } } : null,
-    10_000,
-  );
+  const ids = cart.items.map((i) => i.variantId);
+  const linesQuery = useQuery(ids.length > 0 ? shopQueries.cartLines(ids) : null, SHOP_LINES_TTL_MS);
   const priced = priceCart(cart.items, linesQuery.data ?? []);
   const linesReady = ids.length === 0 || linesQuery.data !== undefined;
 

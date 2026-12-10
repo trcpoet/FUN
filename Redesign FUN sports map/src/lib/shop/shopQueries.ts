@@ -16,6 +16,7 @@ import {
   fetchShopFacets,
   fetchShopHome,
   fetchShopProduct,
+  fetchShopVariantLines,
   searchShopProducts,
 } from "./shopApi";
 
@@ -24,6 +25,8 @@ export const SHOP_TTL_MS = 60_000;
 /** A product page shows sizes left — keep it closer to live. */
 export const SHOP_PRODUCT_TTL_MS = 20_000;
 export const SHOP_ME_TTL_MS = 15_000;
+/** Bag lines carry stock; checkout re-checks it, so this only keeps the bag honest. */
+export const SHOP_LINES_TTL_MS = 10_000;
 
 /** The prefix `signOut()` clears. */
 export const SHOP_ME_PREFIX = "shop:me:";
@@ -51,6 +54,11 @@ export const shopQueries = {
     key: `shop:product:${slug}`,
     fetch: () => orThrow(fetchShopProduct(slug)),
   }),
+  /** Fresh name, price and stock for the bag's lines. Catalog data: no identity in the key. */
+  cartLines: (variantIds: string[]) => {
+    const ids = [...variantIds].sort();
+    return { key: `shop:lines:${ids.join(",")}`, fetch: () => orThrow(fetchShopVariantLines(ids)) };
+  },
   wishlist: (userId: string) => ({
     key: `${SHOP_ME_PREFIX}${userId}:wishlist`,
     fetch: () => orThrow(fetchMyWishlist()),

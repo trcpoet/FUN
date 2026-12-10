@@ -8,6 +8,7 @@ import { useProductSelection } from "../../../hooks/useProductSelection";
 import { SHOP_PRODUCT_TTL_MS, SHOP_TTL_MS, shopQueries } from "../../../lib/shop/shopQueries";
 import { EMPTY_FILTERS, shopBrowsePath } from "../../../lib/shop/filters";
 import { completeTheLook } from "../../../lib/shop/recommend";
+import { showMiniBag } from "../../../lib/shop/overlayStore";
 import { sportEmoji } from "../../../lib/sportVisuals";
 import { DeliveryEstimate } from "../../components/shop/DeliveryEstimate";
 import { ProductGallery } from "../../components/shop/ProductGallery";
@@ -92,13 +93,21 @@ export default function ShopProduct() {
   };
 
   const onAdd = async () => {
-    if (!product || !colorway) return;
+    if (!product || !colorway || !price) return;
     const result = await sel.addToBag();
     if (result.ok) {
-      toast.success(`Added to bag: ${product.name}`, {
-        id: "shop-add",
-        description: `${colorway.name} · ${result.size}${result.added > 1 ? ` · ×${result.added}` : ""}`,
-        action: { label: "View bag", onClick: () => navigate("/shop/cart") },
+      showMiniBag({
+        slug: product.slug,
+        colorwayId: colorway.id,
+        productName: product.name,
+        colorwayName: colorway.name,
+        size: result.size,
+        imagePath: sel.images[0]?.path ?? null,
+        hex: colorway.hex,
+        categoryId: product.category.id,
+        unitCents: price.current,
+        compareAtCents: price.compareAt,
+        added: result.added,
       });
     } else if (result.reason === "no-size") {
       focusSizes();

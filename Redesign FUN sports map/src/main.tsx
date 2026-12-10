@@ -1,4 +1,4 @@
-import React, { Component, StrictMode, Suspense, lazy } from "react";
+import React, { Component, StrictMode, Suspense, lazy, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router";
 import { AuthProvider, useAuth } from "./app/contexts/AuthContext";
@@ -18,6 +18,7 @@ import { reportError, startErrorReporting } from "./lib/errorReporting";
 import { isChunkLoadError, recoverFromStaleChunk } from "./lib/staleChunk";
 import { pruneStoredCache } from "./lib/requestCache";
 import { useBindShopCart } from "./hooks/useShopCart";
+import { getShopOverlays, subscribeShopOverlays } from "./lib/shop/overlayStore";
 
 const sentryDsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
 if (sentryDsn) void startErrorReporting(sentryDsn);
@@ -48,6 +49,7 @@ const ShopOrders = lazy(() => import("./app/pages/shop/ShopOrders.tsx"));
 const ShopOrder = lazy(() => import("./app/pages/shop/ShopOrder.tsx"));
 // Development only: every product illustration in every colorway, for reviewing the art.
 // The condition is a build-time constant, so production bundles leave the page out.
+const ShopOverlays = lazy(() => import("./app/components/shop/ShopOverlays.tsx"));
 const ArtContactSheet = import.meta.env.DEV ? lazy(() => import("./app/pages/shop/ArtContactSheet.tsx")) : null;
 
 function RouteFallback() {
@@ -62,6 +64,21 @@ function ShopCartBinder() {
   const { user, loading } = useAuth();
   useBindShopCart(user?.id ?? null, loading);
   return null;
+}
+
+/**
+ * The shop's quick-add and mini-bag sheets, for every route. Their code loads the
+ * first time one opens, then stays so later ones open (and close) without a wait.
+ */
+function ShopOverlaysHost() {
+  const state = useSyncExternalStore(subscribeShopOverlays, getShopOverlays, getShopOverlays);
+  const [needed, setNeeded] = useState(false);
+  if (!needed && (state.quickAdd || state.miniBag)) setNeeded(true);
+  return needed ? (
+    <Suspense fallback={null}>
+      <ShopOverlays />
+    </Suspense>
+  ) : null;
 }
 
 /**
@@ -197,6 +214,7 @@ root.render(
     <BrowserRouter>
       <ScrollManager />
       <ShopCartBinder />
+      <ShopOverlaysHost />
       <RouteErrorBoundary>
         <Suspense fallback={<RouteFallback />}>
           <AccountSetupGate>
