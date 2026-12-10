@@ -40,3 +40,22 @@ describe("notificationHref", () => {
     expect(notificationHref({ type: "something_new" })).toBeNull();
   });
 });
+
+describe("game_updated", () => {
+  it("says which game and what moved", () => {
+    expect(notificationLabel({ type: "game_updated", payload: { title: "Sunday Run", changed: ["time"] } })).toBe(
+      "Sunday Run: new time.",
+    );
+    expect(
+      notificationLabel({ type: "game_updated", payload: { title: "Sunday Run", changed: ["time", "duration", "place"] } }),
+    ).toBe("Sunday Run: new time, new length and new place.");
+  });
+
+  it("still reads when the payload is thin", () => {
+    expect(notificationLabel({ type: "game_updated", payload: {} })).toBe("A game you're in was updated.");
+  });
+
+  it("opens the game", () => {
+    expect(notificationHref({ type: "game_updated", payload: { game_id: "g1" } })).toBe("/?focusGameId=g1");
+  });
+});

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useNavigate } from "react-router";
 import type { GameRow } from "../../lib/supabase";
 import { format } from "date-fns";
-import { CalendarDays, Clock, MapPin, Navigation, Share2 } from "lucide-react";
+import { CalendarDays, Clock, MapPin, Navigation, Pencil, Share2 } from "lucide-react";
 import { toast } from "sonner";
 import { sportEmojiFor } from "../../lib/sportDisplay";
 import { useRouteDirections } from "../../hooks/useRouteDirections";
@@ -57,6 +57,8 @@ type GameEventPopupProps = {
   viewerCoords?: { lat: number; lng: number } | null;
   /** Draw Mapbox walking route on the map. */
   onNavigateTo?: (dest: { lat: number; lng: number }, opts?: NavigateToOptions) => void;
+  /** Host only: edit the game (time, size, name, who can join). */
+  onEdit?: (game: GameRow) => void;
 };
 
 /**
@@ -87,6 +89,7 @@ export function GameEventPopup({
   onRequestSignIn,
   viewerCoords = null,
   onNavigateTo,
+  onEdit,
 }: GameEventPopupProps) {
   const navigate = useNavigate();
   const hasCoords = typeof game.lat === "number" && typeof game.lng === "number";
@@ -168,6 +171,8 @@ export function GameEventPopup({
   };
 
   const emoji = sportEmojiFor(game.sport ?? "");
+  // A finished game is history; everything else its host can still change.
+  const canEdit = Boolean(onEdit) && role.isHost && !role.isEnded;
   const place = game.location_label?.trim() || "Dropped pin";
   const distance = formatDistanceKm(game.distance_km);
   const day = formatEventDay(game.starts_at, nowMs);
@@ -233,9 +238,16 @@ export function GameEventPopup({
       onBack={onBack}
       backLabel={backLabel}
       barActions={({ onImage }) => (
-        <PanelBarButton label="Share game" onClick={() => void handleShare()} onImage={onImage}>
-          <Share2 className="size-5" aria-hidden />
-        </PanelBarButton>
+        <>
+          {canEdit ? (
+            <PanelBarButton label="Edit game" onClick={() => onEdit!(game)} onImage={onImage}>
+              <Pencil className="size-5" aria-hidden />
+            </PanelBarButton>
+          ) : null}
+          <PanelBarButton label="Share game" onClick={() => void handleShare()} onImage={onImage}>
+            <Share2 className="size-5" aria-hidden />
+          </PanelBarButton>
+        </>
       )}
       hero={
         <PosterImage

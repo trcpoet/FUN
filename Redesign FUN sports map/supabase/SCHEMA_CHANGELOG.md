@@ -1,5 +1,16 @@
 # Schema changelog
 
+## 2026-12-10 — Hosts edit a game after posting (pending)
+
+`20261210100000_update_game.sql` — not applied yet.
+
+`create_game` was the only way to set a game's time, size, name, description and who could
+join, so a host who got the time wrong had to delete the game — chat and players with it —
+and post it again. `update_game` changes those fields in place for the host, under the same
+checks `create_game` makes, and tells everyone in the game (`game_updated`) when the time,
+the length or the place moves. The pin and the sport stay as they were. See
+`MIGRATION_ORDER.md` for the rules it enforces.
+
 ## 2026-10-01 — The ledger matches the folder; `schema.sql` keeps what was revoked
 
 No new migration, and no migration SQL ran. Three records were wrong about production.

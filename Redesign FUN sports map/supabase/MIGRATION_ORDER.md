@@ -577,6 +577,25 @@ is done.
   Still `to authenticated` only — verified in production that `anon` gets
   `401 permission denied for function search_profiles`.
 
+- **`20261210100000_update_game.sql` — ⏳ PENDING. Apply before merging the "hosts edit a
+  game" PR**, then record it with `migration repair --status applied 20261210100000`.
+  Adds `public.update_game(...)`: the host changes a game's name, description, start,
+  length, roster size, visibility, preferences and place name in place. Host only; refused
+  once the game has finished; a new start must be in the future and a live game's start
+  never moves; the roster never drops below the host and players already in, and raising it
+  promotes substitutes in join order (as `leave_game` does) before open/full is recomputed.
+  A change of time, length or place enqueues a `game_updated` notification for everyone in
+  the game but the host. `ends_at` stays derived by `trg_games_set_ends_at`, which is why
+  `starts_at`/`duration_minutes` are only written when they change. EXECUTE for
+  `authenticated` and `service_role` only.
+
+  Tested on a local Postgres 18 with the real `games_set_ends_at` and
+  `enqueue_notification` bodies: outsider refused, past start refused, duration out of
+  range refused, roster below players refused, substitutes promoted in join order with
+  open/full recomputed, notifications only for time/length/place and never to the host, a
+  live game's end runs from `live_started_at`, finished games refused, and `anon` has no
+  EXECUTE.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports
