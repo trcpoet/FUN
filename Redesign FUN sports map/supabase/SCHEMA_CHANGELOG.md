@@ -1,5 +1,15 @@
 # Schema changelog
 
+## 2026-12-11 — Authors choose how long a note stays up
+
+`20261211100000_map_note_lifetimes.sql`.
+
+A note now ends when its author says: 3 hours, 24 (the default) or 3 days, ended early or kept
+up longer, never past 72 hours after posting (`map_notes.expires_at`). It leaves every list at
+that moment, but its author and the people who replied keep it — read-only — in
+`get_my_past_notes`. `venue_id` and `keep_in_history` are recorded for the venue history that
+follows. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-10 — Map notes disappear after 72 hours
 
 `20261210140000_map_notes_expire_after_72h.sql`.

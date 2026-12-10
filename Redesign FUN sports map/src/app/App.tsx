@@ -35,7 +35,7 @@ import { prefetchChunk } from "../lib/staleChunk";
 import { useNearbyMapQueries } from "../hooks/useNearbyMapQueries";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { useNoteExpiryClock } from "../hooks/useNoteExpiryClock";
-import { NOTE_LIFETIME_HOURS, withoutExpiredNotes } from "../lib/noteLifetime";
+import { withoutExpiredNotes } from "../lib/noteLifetime";
 import { useUnifiedSearch } from "../hooks/useUnifiedSearch";
 import { SEARCH_DEBOUNCE_MS } from "../lib/searchConstants";
 import type { ForwardGeocodeFeature } from "../lib/geocoding";
@@ -388,8 +388,8 @@ export default function App() {
   }, [messagesOpen]);
   const [messengerFocus, setMessengerFocus] = useState<MessengerThreadFocus | null>(null);
   const [mapNotes, setMapNotes] = useState<MapNoteRow[]>([]);
-  // A note leaves the map 72 hours after it was posted, even if nothing refetches.
-  const noteClockMs = useNoteExpiryClock(mapNotes.map((n) => n.created_at));
+  // A note leaves the map when it ends (its author's choice), even if nothing refetches.
+  const noteClockMs = useNoteExpiryClock(mapNotes);
   const liveMapNotes = withoutExpiredNotes(mapNotes, noteClockMs);
   const [activeMapNote, setActiveMapNote] = useState<MapNoteRow | null>(null);
   /**
@@ -530,7 +530,7 @@ export default function App() {
         noteLookupRef.current = null;
         if (r.error || !r.data) {
           toast("That note isn't on the map anymore", {
-            description: `Notes last ${NOTE_LIFETIME_HOURS} hours, and their author can remove one sooner.`,
+            description: "It has ended, or its author removed it.",
           });
           params.delete("focusNoteId");
           navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
@@ -1168,6 +1168,13 @@ export default function App() {
               setMapNotes((prev) => prev.filter((n) => n.id !== activeMapNote.id));
               setActiveMapNote(null);
             }}
+            onExpiryChanged={(expiresAt) => {
+              // The map drops an ended note on its own (withoutExpiredNotes); the dialog stays
+              // open on it, read-only, so "Put it back up" is still a tap away.
+              const id = activeMapNote.id;
+              setMapNotes((prev) => prev.map((n) => (n.id === id ? { ...n, expires_at: expiresAt } : n)));
+              setActiveMapNote((cur) => (cur && cur.id === id ? { ...cur, expires_at: expiresAt } : cur));
+            }}
           />
         ) : null}
       <Suspense fallback={<FunOrbitLoader tagline="Loading map…" className="absolute inset-0" />}>
@@ -1530,6 +1537,7 @@ export default function App() {
         userCoords={createGameCoords ?? effectiveUserCoords}
         locationLabel={createGameLocationLabel}
         locationSource={createGameSource}
+        venueId={createFromVenue?.id ?? null}
         onBack={
           editingGame
             ? () => {

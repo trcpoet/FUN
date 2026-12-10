@@ -1028,7 +1028,7 @@ export function VenueInfoPopup({
                       <span>{noteVisibilityLabel(note.visibility)}</span>
                       <span aria-hidden className="text-slate-700">·</span>
                       <span>{noteCreatedLabel(note.created_at)}</span>
-                      <NoteTimeLeft createdAt={note.created_at} separator="flex" separatorClassName="text-slate-700" />
+                      <NoteTimeLeft note={note} separator="flex" separatorClassName="text-slate-700" />
                       {note.comment_count ? (
                         <>
                           <span aria-hidden className="text-slate-700">·</span>
