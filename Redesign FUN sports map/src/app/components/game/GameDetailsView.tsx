@@ -15,16 +15,15 @@ import { formatCoords } from "../../lib/venueInfoHelpers";
 import { squadCountLabel } from "../../../lib/guestAccess";
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { cn } from "../ui/utils";
+import { DetailRow } from "../cards/DetailRow";
 
 /**
- * The back of the game card.
+ * What a game is: when, where, who is coming, who can play, who can see it.
  *
- * The front answers "am I going?" — this answers "what is it?". Everything here comes from the
- * `GameRow` the caller already holds, except the squad, which is the one thing you cannot get
- * anywhere else on the map: elsewhere the app shows a headcount, here you see who is coming.
- *
- * The roster fetch is lazy by construction — this component only mounts once the details view
- * is opened, so a viewer who never taps ℹ️ never pays for it.
+ * The game panel's "Details" section, in the same icon-led rows as a venue's. Everything here
+ * comes from the `GameRow` the caller already holds, except the squad, which is the one thing
+ * you cannot get anywhere else on the map: elsewhere the app shows a headcount, here you see
+ * who is coming. The host's description is the panel's own section, so it is not repeated here.
  */
 export function GameDetailsView({
   game,
@@ -73,21 +72,16 @@ export function GameDetailsView({
   const VisibilityIcon = game.visibility === "public" || !game.visibility ? Globe2 : Lock;
 
   return (
-    <div className="max-h-[min(60vh,26rem)] space-y-3 overflow-y-auto px-4 py-3 scrollbar-hide">
-      <Fact icon={<CalendarClock className="size-3.5" aria-hidden />} label="When">
+    <div className="space-y-4">
+      <DetailRow icon={CalendarClock} label="When">
         <WhenLines game={game} nowMs={nowMs} />
-      </Fact>
+      </DetailRow>
 
-      <Fact icon={<MapPin className="size-3.5" aria-hidden />} label="Where">
-        <p className="text-xs text-slate-200">
-          {game.location_label?.trim() || "Dropped on the map"}
-        </p>
-        <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
-          {formatCoords(game.lat, game.lng)}
-        </p>
-      </Fact>
+      <DetailRow icon={MapPin} label="Where" sub={formatCoords(game.lat, game.lng)}>
+        {game.location_label?.trim() || "Dropped on the map"}
+      </DetailRow>
 
-      <Fact icon={<Users2 className="size-3.5" aria-hidden />} label="Squad">
+      <DetailRow icon={Users2} label="Squad">
         <Squad
           game={game}
           members={members}
@@ -95,69 +89,32 @@ export function GameDetailsView({
           isGuest={isGuest}
           onRequestSignIn={onRequestSignIn}
         />
-      </Fact>
+      </DetailRow>
 
-      <Fact icon={<ShieldCheck className="size-3.5" aria-hidden />} label="Who can play">
+      <DetailRow icon={ShieldCheck} label="Who can play">
         {ruleChips.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {ruleChips.map((chip) => (
               <span
                 key={chip}
-                className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[11px] text-slate-200"
+                className="inline-flex items-center rounded-md bg-surface-2 px-2.5 py-1 text-xs text-slate-200"
               >
                 {chip}
               </span>
             ))}
           </div>
         ) : (
-          <p className="text-xs text-slate-200">Open to everyone</p>
+          "Open to everyone"
         )}
-      </Fact>
+      </DetailRow>
 
-      <Fact icon={<VisibilityIcon className="size-3.5" aria-hidden />} label="Visibility">
-        <p className="text-xs text-slate-200">{visibility}</p>
-      </Fact>
+      <DetailRow icon={VisibilityIcon} label="Visibility">
+        {visibility}
+      </DetailRow>
 
-      {game.description?.trim() ? (
-        <div className="border-t border-white/[0.07] pt-3">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            From the host
-          </p>
-          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
-            {game.description.trim()}
-          </p>
-        </div>
-      ) : null}
-
-      <p className="border-t border-white/[0.07] pt-2.5 text-[11px] text-slate-600">
+      <p className="font-mono text-xs tracking-tight text-slate-400">
         Posted {formatDistanceToNow(new Date(game.created_at), { addSuffix: true })}
       </p>
-    </div>
-  );
-}
-
-/** Icon + label on the left, value stack on the right. Same rhythm as the venue fact rows. */
-function Fact({
-  icon,
-  label,
-  children,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex gap-2.5">
-      <span
-        className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.04] text-slate-400"
-        aria-hidden
-      >
-        {icon}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
-        <div className="mt-0.5">{children}</div>
-      </div>
     </div>
   );
 }
@@ -174,8 +131,8 @@ function WhenLines({ game, nowMs }: { game: GameRow; nowMs: number }) {
     const remaining = getCountdownRemainingMs(game, nowMs);
     return (
       <>
-        <p className="text-xs text-slate-200">No set time — turn up and play</p>
-        <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+        <p>No set time — turn up and play</p>
+        <p className="mt-0.5 font-mono text-xs tabular-nums tracking-tight text-slate-400">
           {remaining == null
             ? "No longer on the map"
             : `${formatUrgentCountdown(remaining)} left on the map`}
@@ -190,8 +147,8 @@ function WhenLines({ game, nowMs }: { game: GameRow; nowMs: number }) {
 
   return (
     <>
-      <p className="text-xs text-slate-200">{format(start, "EEEE, MMM d · h:mm a")}</p>
-      <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+      <p>{format(start, "EEEE, MMM d · h:mm a")}</p>
+      <p className="mt-0.5 font-mono text-xs tabular-nums tracking-tight text-slate-400">
         {formatDuration(minutes)}
         {endsAtMs != null ? ` · ends ${format(new Date(endsAtMs), "h:mm a")}` : ""}
       </p>
@@ -229,7 +186,7 @@ function Squad({
   if (isGuest) {
     return (
       <>
-        <p className="text-xs text-slate-200">{countLine}</p>
+        <p>{countLine}</p>
         {onRequestSignIn ? (
           <button
             type="button"
@@ -245,7 +202,7 @@ function Squad({
 
   // Names may be unreadable (profile visibility) — the count still is.
   if (failed || (members && members.length === 0)) {
-    return <p className="text-xs text-slate-200">{countLine}</p>;
+    return <p>{countLine}</p>;
   }
 
   if (!members) {
@@ -273,7 +230,7 @@ function Squad({
                   {name.slice(0, 2).toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{name}</span>
+              <span className="min-w-0 flex-1 truncate text-sm text-slate-200">{name}</span>
               {m.role === "host" ? (
                 <span
                   className={cn(
@@ -288,7 +245,7 @@ function Squad({
           );
         })}
       </ul>
-      <p className="mt-1.5 text-[11px] tabular-nums text-slate-500">{countLine}</p>
+      <p className="mt-1.5 text-[11px] tabular-nums text-slate-400">{countLine}</p>
     </>
   );
 }

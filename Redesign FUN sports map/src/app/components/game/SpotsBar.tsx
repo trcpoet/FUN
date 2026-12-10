@@ -38,17 +38,17 @@ export function SpotsBar({ game, variant = "bar", className }: SpotsBarProps) {
 
   if (variant === "label") {
     return (
-      <span className={cn("text-[11px] tabular-nums text-slate-500", className)}>{label}</span>
+      <span className={cn("text-[11px] tabular-nums text-slate-400", className)}>{label}</span>
     );
   }
 
   return (
     <div className={cn("space-y-1", className)}>
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
           {label}
         </span>
-        <span className="text-[11px] tabular-nums text-slate-500">
+        <span className="text-[11px] tabular-nums text-slate-400">
           {taken}/{total}
         </span>
       </div>

@@ -41,7 +41,7 @@ export function VenuePlayedHere({ rows, loading, className }: VenuePlayedHerePro
 
   if (loading) {
     return (
-      <div className={cn("flex items-center gap-2 text-xs text-slate-500", className)}>
+      <div className={cn("flex items-center gap-2 text-xs text-slate-400", className)}>
         <Loader2 className="size-3.5 animate-spin" aria-hidden />
         Looking at what has been played here…
       </div>
@@ -54,7 +54,7 @@ export function VenuePlayedHere({ rows, loading, className }: VenuePlayedHerePro
 
   return (
     <section className={cn("space-y-2", className)}>
-      <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+      <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
         <History className="size-3.5" aria-hidden />
         Played here
       </h3>
@@ -68,7 +68,7 @@ export function VenuePlayedHere({ rows, loading, className }: VenuePlayedHerePro
           >
             <span aria-hidden>{sportEmojiFor(sport)}</span>
             <span className="font-medium">{sport}</span>
-            <span className="tabular-nums text-slate-500">
+            <span className="tabular-nums text-slate-400">
               {count}×
             </span>
           </li>
@@ -81,7 +81,7 @@ export function VenuePlayedHere({ rows, loading, className }: VenuePlayedHerePro
           return (
             <li
               key={g.id}
-              className="flex items-baseline justify-between gap-3 text-[11px] text-slate-500"
+              className="flex items-baseline justify-between gap-3 text-[11px] text-slate-400"
             >
               <span className="min-w-0 truncate">
                 {when ? format(new Date(when), "MMM d") : "Recently"}
@@ -99,7 +99,7 @@ export function VenuePlayedHere({ rows, loading, className }: VenuePlayedHerePro
       </ul>
 
       {past.length > RECENT_LIMIT ? (
-        <p className="text-[11px] text-slate-600">
+        <p className="text-[11px] text-slate-400">
           and {past.length - RECENT_LIMIT} more
         </p>
       ) : null}

@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { useModalA11y } from "../../hooks/useModalA11y";
 import { format, isSameDay, startOfToday } from "date-fns";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -11,7 +10,6 @@ import {
   Users,
   PenLine,
   MapPin,
-  X,
   Clock,
   Search,
   AlignLeft,
@@ -21,14 +19,23 @@ import {
   Globe,
   Lock,
   ShieldCheck,
+  CalendarDays,
+  Loader2,
+  Minus,
+  Plus,
+  Move,
 } from "lucide-react";
-import { motion } from "motion/react";
-import { usePressAnimation } from "../../hooks/usePressAnimation";
 import { RangeSlider } from "./ui/RangeSlider";
-import { supabase } from "../../lib/supabase";
-import { createGame, createMapNote } from "../../lib/api";
+import {
+  checkNearbySimilarGames,
+  createGame,
+  createMapNote,
+  getActiveHostedGamesCount,
+  suggestLocationLabel,
+  type NearbySimilarGame,
+} from "../../lib/api";
 import { getSportsForPicker, filterSportsByQuery, sportEmojiFor } from "../../lib/sportDisplay";
-import { glassMessengerPanel } from "../styles/glass";
+import { POPULAR_SPORT_LABELS } from "../../lib/sportsCatalog";
 import {
   LEVEL_OPTIONS,
   AGE_RANGE_OPTIONS,
@@ -48,7 +55,13 @@ import {
 import { cn } from "./ui/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
 import { Label } from "./ui/label";
-import type { MapNoteVisibility } from "../../lib/supabase";
+import type { GameRow, MapNoteVisibility } from "../../lib/supabase";
+import { useSharedNow } from "../../hooks/useSharedNow";
+import { PlacePanel } from "./place/PlacePanel";
+import { useIsNarrowViewport } from "../../hooks/useIsNarrowViewport";
+import { GameEventCard } from "./cards/GameEventCard";
+import { PosterImage } from "./cards/PosterImage";
+import { TogglePill } from "./cards/Pill";
 
 const MIN_SPOTS = 2;
 const MAX_SPOTS = 20;
@@ -77,73 +90,38 @@ export type CreateGamePrefill = {
   rematchOfTitle?: string;
 };
 
+/**
+ * Where the spot came from, which decides what the location card says:
+ * a pressed-and-held point, a venue's "Start a game here", the viewer's own
+ * position (the feed's "Host one"), or the last game's spot (a rematch).
+ */
+export type CreateLocationSource = "pin" | "venue" | "here" | "rematch";
+
 export type CreateGameModalProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Coords where user pressed-and-held (game location) */
+  /** Where the game will be: the pressed-and-held point, the venue, or the viewer. */
   userCoords: { lat: number; lng: number } | null;
-  /** Optional human-readable location label (e.g. selected venue name). */
+  /** The venue's name when started from a venue; null for a dropped pin. */
   locationLabel?: string | null;
-  /** Viewport position to anchor the modal next to (e.g. press-and-hold point). If null, modal is centered. */
-  anchorPoint: { x: number; y: number } | null;
+  locationSource?: CreateLocationSource;
   onSuccess: (gameId?: string | null) => void;
   ensureSession?: () => Promise<boolean>;
   /** Pre-fill the form (used by the "Plan rematch" CTA). */
   prefill?: CreateGamePrefill | null;
   /**
-   * Which half the sheet opens on. The venue card's Note action needs "note";
-   * everything else wants the default. Only read when the sheet opens, so the
-   * in-sheet toggle still works normally afterwards.
+   * Which half the form opens on. The venue's Note action needs "note"; everything
+   * else wants the default. Only read when the form opens, so the toggle still
+   * works normally afterwards.
    */
   initialKind?: "game" | "note";
+  /** "← Back to <venue>" when the form was opened from a venue's panel. */
+  onBack?: () => void;
+  backLabel?: string;
 };
 
 const ALL_SPORTS = getSportsForPicker();
-
-/**
- * A sport in the picker.
- *
- * The press animation used to be a private copy of `usePressAnimation` that did
- * not check `prefers-reduced-motion`, so this was the one control in the app
- * that still bounced for someone who had asked it not to.
- */
-function SportOptionRow({
-  selected,
-  icon,
-  label,
-  onSelect,
-}: {
-  selected: boolean;
-  icon: string;
-  label: string;
-  onSelect: () => void;
-}) {
-  const press = usePressAnimation();
-
-  return (
-    <motion.button
-      type="button"
-      role="option"
-      aria-selected={selected}
-      initial={{ scale: 1 }}
-      {...press}
-      onClick={onSelect}
-      className={cn(
-        "w-full flex min-h-[2.5rem] items-center gap-2.5 rounded-lg py-2 px-2.5 text-left text-sm transition-colors",
-        selected ? "bg-surface-3 text-primary" : "text-slate-300 hover:bg-white/5"
-      )}
-    >
-      <span className="shrink-0 text-xl leading-none" aria-hidden>
-        {icon}
-      </span>
-      <span className="min-w-0 truncate font-medium">{label}</span>
-    </motion.button>
-  );
-}
-
-function toggleStr(list: string[], value: string): string[] {
-  return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
-}
+const POPULAR_SPORTS = ALL_SPORTS.filter((s) => POPULAR_SPORT_LABELS.includes(s.id));
 
 /** How far the duration slider reaches. The DB ceiling (MAX_DURATION_MIN) is 8h. */
 const SLIDER_MAX_DURATION_MIN = 240;
@@ -153,10 +131,7 @@ function clampDuration(n: number): number {
   return Math.max(MIN_DURATION_MIN, Math.min(MAX_DURATION_MIN, Math.round(n)));
 }
 
-const VISIBILITY_META: Record<
-  VisibilityLabel,
-  { hint: string; icon: typeof Globe }
-> = {
+const VISIBILITY_META: Record<VisibilityLabel, { hint: string; icon: typeof Globe }> = {
   "Public (Map)": {
     hint: "Anyone can see the pin and join the chat.",
     icon: Globe,
@@ -171,29 +146,89 @@ const VISIBILITY_META: Record<
   },
 };
 
+/** A titled block of the form — DevEvent's section headings, in the display face. */
+function FormSection({
+  icon: Icon,
+  title,
+  hint,
+  children,
+  sectionRef,
+}: {
+  icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+  title: string;
+  hint?: React.ReactNode;
+  children: React.ReactNode;
+  sectionRef?: React.Ref<HTMLElement>;
+}) {
+  return (
+    <section ref={sectionRef} className="space-y-3" style={{ scrollMarginTop: 72 }}>
+      <div>
+        <h3 className="flex items-center gap-2 font-display text-base font-bold tracking-tight text-white">
+          <Icon className="size-4 text-primary" aria-hidden />
+          {title}
+        </h3>
+        {hint ? <p className="mt-0.5 text-xs leading-relaxed text-slate-400">{hint}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const FIELD =
+  "bg-surface-1 border-white/10 text-slate-100 placeholder:text-slate-500 rounded-xl focus-visible:ring-primary/40";
+
+/**
+ * Create a game (or leave a note) at a spot, in the place panel.
+ *
+ * It used to be a 360px card pinned next to the finger, 520px tall at most, with
+ * the sport list squeezed into 140px. In the panel it gets the whole screen on a
+ * phone and half the window beside the live map on a wider one:
+ *
+ *  - the spot has a name you can change, prefilled with its address the way a
+ *    dropped pin is labelled in Google Maps;
+ *  - on a wide screen, pressing and holding somewhere else on the map moves the
+ *    pin and keeps everything typed (App moves `userCoords`; nothing here resets
+ *    unless the form is opened again);
+ *  - a wide panel shows the game as players will see it, as it is typed.
+ */
 export function CreateGameModal({
   open,
   onOpenChange,
   userCoords,
   locationLabel = null,
-  anchorPoint,
+  locationSource = "pin",
   onSuccess,
   ensureSession,
   prefill = null,
   initialKind = "game",
+  onBack,
+  backLabel,
 }: CreateGameModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
   const closeModal = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const narrow = useIsNarrowViewport();
+  const nowMs = useSharedNow(30_000);
   const [createKind, setCreateKind] = useState<"game" | "note">("game");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [sport, setSport] = useState<string>(ALL_SPORTS[0]?.id ?? "Basketball");
   const [sportQuery, setSportQuery] = useState("");
+  const [showAllSports, setShowAllSports] = useState(false);
   const [spots, setSpots] = useState<number>(4);
   const [dateTime, setDateTime] = useState("");
   const [durationMin, setDurationMin] = useState<number>(90);
   /** Set true after the user (or prefill) explicitly chose a duration so we don't auto-overwrite on sport change. */
-  const [durationDirty, setDurationDirty] = useState(false);
+  const [durationDirty, setDurationDirtyState] = useState(false);
+  /**
+   * The same flag, readable synchronously. The prefill and the "snap to the sport's
+   * default" effect run in one pass when the form opens; the snap effect's closure
+   * still sees the old `false`, so without this it overwrote a rematch's length with
+   * the default.
+   */
+  const durationDirtyRef = useRef(false);
+  const setDurationDirty = useCallback((v: boolean) => {
+    durationDirtyRef.current = v;
+    setDurationDirtyState(v);
+  }, []);
   /** Popover date/time picker (replaces native datetime-local so we can use a "Done" label, not OS "Today"). */
   const [whenPickerOpen, setWhenPickerOpen] = useState(false);
   const [pickDate, setPickDate] = useState<Date | undefined>(undefined);
@@ -210,17 +245,23 @@ export function CreateGameModal({
   const [error, setError] = useState<string | null>(null);
   /**
    * Which control the error is about, so it can be scrolled to and marked.
-   * A "pick a date" message rendered at the bottom of a 520px scroller is a
-   * message about something the person cannot see.
+   * A "pick a date" message far below the date field is a message about
+   * something the person cannot see.
    */
   const [errorField, setErrorField] = useState<"when" | null>(null);
-  const whenSectionRef = useRef<HTMLDivElement>(null);
+  const whenSectionRef = useRef<HTMLElement>(null);
   const [playerPrefsOpen, setPlayerPrefsOpen] = useState(false);
   const [req, setReq] = useState<GameRequirementsPayload>(emptyGameRequirements());
-  const [nearbyGames, setNearbyGames] = useState<any[]>([]);
+  const [nearbyGames, setNearbyGames] = useState<NearbySimilarGame[]>([]);
   const [showWarning, setShowWarning] = useState(false);
   const [noteBody, setNoteBody] = useState("");
   const [noteVisibility, setNoteVisibility] = useState<MapNoteVisibility>("public");
+
+  /** The spot's name: prefilled (venue name or the address), editable, sent as the game's place. */
+  const [spotName, setSpotName] = useState(locationLabel?.trim() ?? "");
+  const [spotNameLoading, setSpotNameLoading] = useState(false);
+  /** Once the person types a name, moving the pin keeps it rather than overwriting it. */
+  const spotNameEditedRef = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -230,6 +271,7 @@ export function CreateGameModal({
       setDescription("");
       setSport(initialSport);
       setSportQuery("");
+      setShowAllSports(!POPULAR_SPORTS.some((s) => s.id === initialSport));
       setSpots(prefill?.spotsNeeded ?? 4);
       const t = new Date(Date.now() + 60 * 60 * 1000);
       setDateTime(format(t, "yyyy-MM-dd'T'HH:mm"));
@@ -241,29 +283,56 @@ export function CreateGameModal({
       });
       setNearbyGames([]);
       setShowWarning(false);
-      const initialDuration =
-        prefill?.durationMinutes ?? defaultDurationForSport(initialSport);
+      const initialDuration = prefill?.durationMinutes ?? defaultDurationForSport(initialSport);
       setDurationMin(clampDuration(initialDuration));
       setDurationDirty(prefill?.durationMinutes != null);
       setNoteBody("");
       setNoteVisibility("public");
+      spotNameEditedRef.current = false;
+      setSpotName(locationLabel?.trim() ?? "");
     }
-  }, [open, prefill]);
+  }, [open, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * Name the spot. A venue already has one; a dropped pin gets its address, like
+   * Google Maps labels a dropped pin. Runs again when the pin moves — keeping a
+   * name the person typed — and a duplicate warning about the old spot is dropped.
+   */
+  useEffect(() => {
+    if (!userCoords) return;
+    setShowWarning(false);
+    setNearbyGames([]);
+    const fromVenue = locationLabel?.trim();
+    if (fromVenue) {
+      if (!spotNameEditedRef.current) setSpotName(fromVenue);
+      return;
+    }
+    let cancelled = false;
+    setSpotNameLoading(true);
+    void suggestLocationLabel(userCoords.lat, userCoords.lng).then((label) => {
+      if (cancelled) return;
+      setSpotNameLoading(false);
+      if (!spotNameEditedRef.current) setSpotName(label ?? "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userCoords?.lat, userCoords?.lng, locationLabel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // When the host changes sport before touching the duration, snap the
   // duration to the new sport's recommended default so the chip looks right.
   useEffect(() => {
     if (!open) return;
-    if (durationDirty) return;
+    if (durationDirty || durationDirtyRef.current) return;
     setDurationMin(clampDuration(defaultDurationForSport(sport)));
   }, [sport, durationDirty, open]);
 
   const clampSpots = (n: number): number => Math.max(MIN_SPOTS, Math.min(MAX_SPOTS, n));
 
-  const filteredSports = useMemo(
-    () => filterSportsByQuery(ALL_SPORTS, sportQuery),
-    [sportQuery]
-  );
+  const filteredSports = useMemo(() => {
+    if (sportQuery.trim()) return filterSportsByQuery(ALL_SPORTS, sportQuery);
+    return showAllSports ? ALL_SPORTS : POPULAR_SPORTS;
+  }, [sportQuery, showAllSports]);
 
   const combineLocalDateTime = useCallback((d: Date, timeHHmm: string): string => {
     const parts = timeHHmm.split(":").map((x) => parseInt(x, 10));
@@ -289,9 +358,9 @@ export function CreateGameModal({
   }, [dateTime]);
 
   const handleWhenOpenChange = useCallback(
-    (open: boolean) => {
-      if (open) syncPickerFromDateTimeString();
-      setWhenPickerOpen(open);
+    (isOpen: boolean) => {
+      if (isOpen) syncPickerFromDateTimeString();
+      setWhenPickerOpen(isOpen);
     },
     [syncPickerFromDateTimeString]
   );
@@ -319,12 +388,12 @@ export function CreateGameModal({
     setWhenPickerOpen(false);
   }, [pickDate, pickTime, combineLocalDateTime]);
 
-  /** One-tap start times. "Starts in 15 minutes" has to be a real choice —
-   *  previously the only shortcut was a ghost button that silently set +1h. */
+  /** One-tap start times. "Starts in 15 minutes" has to be a real choice. */
   const applyQuickStart = useCallback((minutesFromNow: number) => {
     const t = new Date(Date.now() + minutesFromNow * 60 * 1000);
     setDateTime(format(t, "yyyy-MM-dd'T'HH:mm"));
     setError(null);
+    setErrorField(null);
     setWhenPickerOpen(false);
   }, []);
 
@@ -332,7 +401,7 @@ export function CreateGameModal({
     if (!dateTime.trim()) return "Pick date & time";
     const d = new Date(dateTime.trim());
     if (Number.isNaN(d.getTime())) return "Invalid — tap to fix";
-    return format(d, "MMM d, yyyy · h:mm a");
+    return format(d, "EEE, MMM d · h:mm a");
   }, [dateTime]);
 
   const minTimeHHmm = useMemo(() => {
@@ -340,12 +409,7 @@ export function CreateGameModal({
     return format(new Date(), "HH:mm");
   }, [pickDate]);
 
-  /**
-   * Bring the field an error is about into view.
-   *
-   * Setting the message is not enough when the form is a 520px scroller and the
-   * field is somewhere above the fold.
-   */
+  /** Bring the field an error is about into view. */
   useEffect(() => {
     if (errorField !== "when") return;
     whenSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -371,7 +435,7 @@ export function CreateGameModal({
   };
 
   const submitGame = async () => {
-    if (!supabase || !userCoords) {
+    if (!userCoords) {
       setError("Location required. Press and hold a spot on the map.");
       setErrorField(null);
       return;
@@ -400,29 +464,26 @@ export function CreateGameModal({
     }
     const startsAt = startDate.toISOString();
 
-    // Check rate limits
     setLoading(true);
     setSubmitStage("checking");
     setError(null);
     setErrorField(null);
-    const { data: activeCount, error: countErr } = await supabase.rpc("get_active_hosted_games_count");
-    if (!countErr && typeof activeCount === 'number' && activeCount >= 3) {
+    const activeCount = await getActiveHostedGamesCount();
+    if (activeCount != null && activeCount >= 3) {
       setLoading(false);
       setSubmitStage(null);
       setError("You've reached your active hosting limit (max 3 at a time). Join existing games!");
       return;
     }
 
-    // Check nearby
     if (!showWarning) {
-      const { data: nearby, error: nearbyErr } = await supabase.rpc("check_nearby_similar_games", {
-        p_sport: sport,
-        p_lat: userCoords.lat,
-        p_lng: userCoords.lng,
-        p_starts_at: startsAt,
-        p_radius_km: 5.0,
+      const nearby = await checkNearbySimilarGames({
+        sport,
+        lat: userCoords.lat,
+        lng: userCoords.lng,
+        startsAt,
       });
-      if (!nearbyErr && nearby && nearby.length > 0) {
+      if (nearby.length > 0) {
         setLoading(false);
         setSubmitStage(null);
         setNearbyGames(nearby);
@@ -440,7 +501,7 @@ export function CreateGameModal({
       lng: userCoords.lng,
       spotsNeeded: spots,
       startsAt,
-      locationLabel: locationLabel?.trim() || null,
+      locationLabel: spotName.trim() || null,
       description: description.trim() || null,
       durationMinutes: clampDuration(durationMin),
       visibility,
@@ -456,8 +517,8 @@ export function CreateGameModal({
               : {}),
           }
         : prefill?.rematchOfGameId
-        ? { rematch_of: prefill.rematchOfGameId, rematch_of_title: prefill.rematchOfTitle ?? null }
-        : null,
+          ? { rematch_of: prefill.rematchOfGameId, rematch_of_title: prefill.rematchOfTitle ?? null }
+          : null,
     });
 
     setLoading(false);
@@ -500,7 +561,7 @@ export function CreateGameModal({
       lng: userCoords.lng,
       body: noteBody,
       visibility: noteVisibility,
-      placeName: locationLabel,
+      placeName: spotName.trim() || null,
     });
     setLoading(false);
     if (err) {
@@ -511,352 +572,296 @@ export function CreateGameModal({
     onSuccess(null);
   };
 
-  useModalA11y(dialogRef, open, closeModal);
+  /** The game as it will look on the map and in the feed, built from the form as it is. */
+  const previewGame = useMemo<GameRow | null>(() => {
+    if (!userCoords) return null;
+    const start = dateTime.trim() ? new Date(dateTime.trim()) : null;
+    return {
+      id: "preview",
+      title: title.trim() || "Pickup game",
+      sport,
+      spots_needed: spots,
+      participant_count: 1,
+      spots_remaining: Math.max(0, spots - 1),
+      substitute_count: 0,
+      starts_at: start && !Number.isNaN(start.getTime()) ? start.toISOString() : null,
+      created_by: null,
+      created_at: new Date(nowMs).toISOString(),
+      status: "open",
+      duration_minutes: durationMin,
+      visibility: visibilityLabelToEnum(req.visibility),
+      location_label: spotName.trim() || null,
+      description: description.trim() || null,
+      distance_km: Number.NaN,
+      lat: userCoords.lat,
+      lng: userCoords.lng,
+    };
+  }, [userCoords, dateTime, title, sport, spots, durationMin, req.visibility, spotName, description, nowMs]);
 
-  if (!open) return null;
+  const isGame = createKind === "game";
+  const submitLabel = isGame
+    ? submitStage === "checking"
+      ? "Checking the area…"
+      : submitStage === "creating"
+        ? "Creating game…"
+        : "Create game"
+    : loading
+      ? "Posting…"
+      : "Post note";
+  const submitDisabled = !userCoords || loading || (createKind === "note" && !noteBody.trim());
 
-  const modalWidth = 360;
-  const gap = 12;
-  const hasAnchor = anchorPoint != null;
-  const rightEdge = typeof window !== "undefined" ? window.innerWidth : 400;
-  const bottomEdge = typeof window !== "undefined" ? window.innerHeight : 600;
-  // Clamp modal to viewport so it never goes below the screen.
-  const modalMaxHeightPx =
-    typeof window !== "undefined" ? Math.min(Math.round(bottomEdge * 0.88), 520) : 520;
-  const x = hasAnchor
-    ? anchorPoint!.x + gap < rightEdge - modalWidth
-      ? anchorPoint!.x + gap
-      : anchorPoint!.x - modalWidth - gap
-    : undefined;
-  const y = hasAnchor
-    ? (() => {
-        // Prefer below the anchor, but flip above if needed.
-        const preferredTop = anchorPoint!.y + gap;
-        const maxTop = bottomEdge - modalMaxHeightPx - 12;
-        const minTop = 12;
+  const submitButton = (
+    <Button
+      type="button"
+      onClick={isGame ? handleSubmit : handleSubmitNote}
+      disabled={submitDisabled}
+      aria-busy={loading}
+      className="h-11 w-full rounded-full border-0 bg-gradient-to-r from-primary-tint via-primary to-primary-container text-sm font-semibold text-primary-foreground shadow-[var(--glow-md)] transition hover:brightness-110 disabled:opacity-60"
+    >
+      {loading ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+      {submitLabel}
+    </Button>
+  );
 
-        if (preferredTop <= maxTop) {
-          return Math.max(minTop, Math.min(preferredTop, maxTop));
-        }
-        const aboveTop = anchorPoint!.y - modalMaxHeightPx - gap;
-        return Math.max(minTop, Math.min(aboveTop, maxTop));
-      })()
-    : undefined;
+  /** The sticky footer is the one place a message about the form is guaranteed to be read. */
+  const errorLine = error ? (
+    <p className="mb-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[13px] leading-snug text-rose-200" role="alert">
+      {error}
+    </p>
+  ) : null;
 
-  const centeredTop = !hasAnchor ? Math.max(12, Math.min(bottomEdge - modalMaxHeightPx - 12, bottomEdge / 2 - modalMaxHeightPx / 2)) : undefined;
-  const centeredLeft = !hasAnchor ? Math.max(12, Math.min(rightEdge - modalWidth - 12, rightEdge / 2 - modalWidth / 2)) : undefined;
+  const locationHint =
+    locationSource === "here"
+      ? "Using your current location."
+      : narrow
+        ? "To use another spot, close this and press and hold the map there."
+        : "Press and hold anywhere on the map to move the pin. What you've typed stays.";
+
+  const spotKindLabel =
+    locationSource === "venue"
+      ? "Venue"
+      : locationSource === "here"
+        ? "Your location"
+        : locationSource === "rematch"
+          ? "Same spot as last time"
+          : "Dropped pin";
 
   return (
-    <>
-      <div
-        className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[2px]"
-        aria-hidden
-        onClick={() => onOpenChange(false)}
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        tabIndex={-1}
-        aria-labelledby="create-game-modal-title"
-        aria-describedby="create-game-modal-desc"
-        className={glassMessengerPanel(
-          "fixed z-[70] w-[360px] max-h-[88vh] flex flex-col rounded-2xl overflow-hidden shadow-[var(--glow-lg)] focus:outline-none"
-        )}
-        style={
-          hasAnchor
-            ? {
-                left: Math.max(12, Math.min(x!, rightEdge - modalWidth - 12)),
-                top: Math.max(12, y!),
-                maxHeight: modalMaxHeightPx,
-              }
-            : {
-                left: centeredLeft,
-                top: centeredTop,
-                transform: "none",
-                maxHeight: modalMaxHeightPx,
-              }
-        }
-      >
-        <div className="flex items-center justify-between gap-3 px-4 py-3 bg-surface-1">
-          <div className="min-w-0 flex-1 space-y-1">
-            <h2 id="create-game-modal-title" className="text-white font-semibold text-sm tracking-tight">
-              {createKind === "game" ? "New game" : "New note"}
-            </h2>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateKind("game");
-                  setError(null);
-                }}
-                className={cn(
-                  "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors",
-                  createKind === "game"
-                    ? "bg-surface-3 text-primary"
-                    : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.06]",
-                )}
-                aria-label="Create a new game"
-              >
-                New Game
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateKind("note");
-                  setError(null);
-                }}
-                className={cn(
-                  "rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors",
-                  createKind === "note"
-                    ? "border-cyan-400/45 bg-cyan-400/12 text-cyan-100"
-                    : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.06]",
-                )}
-                aria-label="Create a new note"
-              >
-                Note
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div id="create-game-modal-desc" className="sr-only">
-          Create a pickup game. Search for a sport, choose players with radio options, set time, name, and
-          description.
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
-          {/* Location */}
-          <div className="rounded-xl border border-white/5 bg-slate-900/50 p-3">
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-1.5">
-              <MapPin className="w-3.5 h-3.5 text-primary/80" />
-              Location
-            </div>
-            <p className={cn("text-slate-200 text-xs", locationLabel ? "font-medium" : "font-mono")}>
-              {locationLabel?.trim()
-                ? locationLabel.trim()
-                : userCoords
-                  ? `${userCoords.lat.toFixed(5)}, ${userCoords.lng.toFixed(5)}`
-                  : "Press and hold map to set"}
+    <PlacePanel
+      kind="create"
+      title={isGame ? "New game" : "New note"}
+      onClose={closeModal}
+      onBack={onBack}
+      backLabel={backLabel}
+      aside={
+        isGame && previewGame ? (
+          <div className="space-y-4">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">Preview</p>
+            <GameEventCard game={previewGame} nowMs={nowMs} />
+            <p className="text-xs leading-relaxed text-slate-400">
+              How it shows on the map and in the feed. Change anything on the left and it updates here.
             </p>
-            {userCoords && anchorPoint && (
-              <p className="text-slate-500 text-[11px] mt-1.5">
-                {locationLabel?.trim() ? "Using selected sports venue." : "Using the spot you tapped on the map."}
-              </p>
-            )}
-            {userCoords && !anchorPoint && (
-              <p className="text-slate-500 text-[11px] mt-1.5">
-                Using your current location. Close and press and hold the map to place elsewhere.
-              </p>
-            )}
+            {errorLine}
+            {submitButton}
           </div>
-
-          {createKind === "note" ? (
-            <>
-              <div>
-                <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-                  <AlignLeft className="w-3.5 h-3.5 text-cyan-400/80" />
-                  Note
-                </div>
-                <Textarea
-                  value={noteBody}
-                  onChange={(e) => setNoteBody(e.target.value)}
-                  placeholder={locationLabel?.trim() ? `Ask about ${locationLabel.trim()}…` : "Ask a question about this location…"}
-                  rows={4}
-                  className="min-h-[110px] text-sm bg-slate-900/60 border-white/10 text-slate-200 placeholder:text-slate-600 rounded-xl focus-visible:ring-cyan-500/30"
-                  aria-label="Note text"
-                />
-                <p className="mt-1.5 text-[11px] text-slate-500">
-                  Nearby players will see it in Feed and can reply in comments.
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-[11px] uppercase tracking-wide text-slate-500">Visibility</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {(["public", "friends", "private"] as const).map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setNoteVisibility(opt)}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
-                        noteVisibility === opt
-                          ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-100"
-                          : "border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/20",
-                      )}
-                      aria-label={`Set note visibility to ${opt}`}
-                    >
-                      {opt === "public" ? "Public" : opt === "friends" ? "Friends" : "Private"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-          {/* Sport + search */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <Trophy className="w-3.5 h-3.5 text-primary/80" />
-              Sport
-            </div>
-            <div className="relative mb-2">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
-              <Input
-                value={sportQuery}
-                onChange={(e) => setSportQuery(e.target.value)}
-                placeholder="Search sports…"
-                className="h-9 pl-9 text-sm bg-slate-900/60 border-white/10 text-slate-200 placeholder:text-slate-600 rounded-xl focus-visible:ring-primary/35"
-                aria-label="Search sports"
-              />
-            </div>
-            <div
-              className="max-h-[140px] overflow-y-auto rounded-xl border border-white/5 bg-slate-900/40 p-1.5 space-y-1"
-              role="listbox"
-              aria-label="Sport options"
-            >
-              {sportQuery.trim().length > 0 && !ALL_SPORTS.some(s => s.id.toLowerCase() === sportQuery.trim().toLowerCase()) && (
-                <SportOptionRow
-                  selected={sport === sportQuery.trim()}
-                  icon={sportEmojiFor(sportQuery.trim())}
-                  label={`Use custom: "${sportQuery.trim()}"`}
-                  onSelect={() => {
-                    setSport(sportQuery.trim());
-                  }}
-                />
-              )}
-              {sport && !ALL_SPORTS.some(s => s.id === sport) && sport !== sportQuery.trim() && (
-                <SportOptionRow
-                  selected={true}
-                  icon={sportEmojiFor(sport)}
-                  label={sport}
-                  onSelect={() => {}}
-                />
-              )}
-              {filteredSports.map((s) => (
-                <SportOptionRow
-                  key={s.id}
-                  selected={sport === s.id}
-                  icon={s.icon}
-                  label={s.label}
-                  onSelect={() => {
-                    setSport(s.id);
-                  }}
-                />
-              ))}
-              {filteredSports.length === 0 && sportQuery.trim().length === 0 && (
-                <p className="text-slate-500 text-xs py-3 text-center">Type to search sports</p>
-              )}
-            </div>
-          </div>
-
-          {/* Players — radios */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <Users className="w-3.5 h-3.5 text-primary/80" />
-              Athletes
-            </div>
-            <div className="rounded-xl border border-white/5 bg-slate-900/40 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-slate-200 text-sm font-semibold tabular-nums">{spots}</div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className="w-9 h-9 rounded-lg border border-white/10 bg-slate-900/40 text-slate-200 hover:bg-slate-800/50 transition-colors"
-                    aria-label="Decrease athletes"
-                    onClick={() => setSpots((s) => clampSpots(s - 1))}
-                  >
-                    -
-                  </button>
-                  <button
-                    type="button"
-                    className="w-9 h-9 rounded-lg border border-white/10 bg-slate-900/40 text-slate-200 hover:bg-slate-800/50 transition-colors"
-                    aria-label="Increase athletes"
-                    onClick={() => setSpots((s) => clampSpots(s + 1))}
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <RangeSlider
-                className="mt-3"
-                min={MIN_SPOTS}
-                max={MAX_SPOTS}
-                step={1}
-                value={spots}
-                onValueChange={(n) => setSpots(clampSpots(n))}
-                aria-label="Total spots for this game"
-                aria-valuetext={`${spots} ${spots === 1 ? "spot" : "spots"}`}
-              />
-
-              <p className="text-slate-600 text-[10px] mt-1.5">
-                Max roster shown is {MAX_SPOTS}. If full, players after the cap can still join (as subs).
-              </p>
-            </div>
-          </div>
-
-          {/* When — subtle gamified calendar */}
-          <div ref={whenSectionRef} style={{ scrollMarginTop: 12 }}>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <Clock className="w-3.5 h-3.5 text-primary/80" />
-              When
-            </div>
-            <div
+        ) : undefined
+      }
+      footer={
+        <>
+          {errorLine}
+          {submitButton}
+        </>
+      }
+    >
+      <div className="mx-auto max-w-2xl space-y-7 pt-2">
+        <h2 className="sr-only">{isGame ? "New game" : "New note"}</h2>
+        {/* Game or note. */}
+        <div
+          role="radiogroup"
+          aria-label="What to create"
+          className="inline-flex rounded-full bg-surface-1 p-1"
+        >
+          {(["game", "note"] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={createKind === k}
+              onClick={() => {
+                setCreateKind(k);
+                setError(null);
+              }}
               className={cn(
-                "rounded-2xl border bg-gradient-to-b from-slate-900/60 to-slate-950/80 p-1 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]",
-                errorField === "when" ? "border-rose-400/70" : "border-white/6",
+                "min-h-9 rounded-full px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+                createKind === k ? "bg-primary text-primary-foreground" : "text-slate-300 hover:text-white",
               )}
             >
+              {k === "game" ? "Game" : "Note"}
+            </button>
+          ))}
+        </div>
+
+        {/* Where — the pin, its name, and how to move it. */}
+        <section aria-labelledby="create-where-heading" className="flex flex-wrap gap-4 rounded-xl bg-surface-1 p-3">
+          <PosterImage
+            point={userCoords}
+            snapshotSize="thumb"
+            pin
+            glyph="📍"
+            className="aspect-[4/3] w-28 shrink-0 rounded-lg @md:w-36"
+            alt={userCoords ? "Satellite view of the spot, with the pin" : ""}
+          />
+          <div className="min-w-[13rem] flex-1 space-y-1.5">
+            <h3
+              id="create-where-heading"
+              className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400"
+            >
+              <MapPin className="size-3.5 text-primary" aria-hidden />
+              {spotKindLabel}
+            </h3>
+            <div className="relative">
+              <Input
+                value={spotName}
+                onChange={(e) => {
+                  spotNameEditedRef.current = true;
+                  setSpotName(e.target.value);
+                }}
+                maxLength={120}
+                placeholder={spotNameLoading ? "Finding the address…" : "Name this spot"}
+                aria-label="Spot name"
+                className={cn("h-10 pr-8 text-[15px] font-medium", FIELD)}
+              />
+              {spotNameLoading ? (
+                <Loader2
+                  className="absolute right-2.5 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500"
+                  aria-label="Finding the address"
+                />
+              ) : null}
+            </div>
+            {userCoords ? (
+              <p className="font-mono text-xs tracking-tight text-slate-400">
+                {userCoords.lat.toFixed(5)}, {userCoords.lng.toFixed(5)}
+              </p>
+            ) : null}
+            <p className="flex items-start gap-1.5 text-xs leading-snug text-slate-400">
+              {!narrow && locationSource !== "here" ? (
+                <Move className="mt-0.5 size-3.5 shrink-0 text-primary/80" aria-hidden />
+              ) : null}
+              {locationHint}
+            </p>
+          </div>
+        </section>
+
+        {createKind === "note" ? (
+          <>
+            <FormSection icon={AlignLeft} title="Note" hint="Nearby players see it in their feed and can reply.">
+              <Textarea
+                value={noteBody}
+                onChange={(e) => setNoteBody(e.target.value)}
+                placeholder={spotName.trim() ? `Ask about ${spotName.trim()}…` : "Ask a question about this spot…"}
+                rows={5}
+                className={cn("min-h-[140px] text-[15px]", FIELD)}
+                aria-label="Note text"
+              />
+            </FormSection>
+
+            <FormSection icon={Globe} title="Who can see it">
+              <div className="flex flex-wrap gap-2">
+                {(["public", "friends", "private"] as const).map((opt) => (
+                  <TogglePill key={opt} pressed={noteVisibility === opt} onClick={() => setNoteVisibility(opt)}>
+                    {opt === "public" ? "Public" : opt === "friends" ? "Friends" : "Private"}
+                  </TogglePill>
+                ))}
+              </div>
+            </FormSection>
+          </>
+        ) : (
+          <>
+            {/* Sport — a grid you can see, not a 140px list. */}
+            <FormSection icon={Trophy} title="Sport">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500" aria-hidden />
+                <Input
+                  value={sportQuery}
+                  onChange={(e) => setSportQuery(e.target.value)}
+                  placeholder="Search sports…"
+                  className={cn("h-10 pl-9 text-sm", FIELD)}
+                  aria-label="Search sports"
+                />
+              </div>
+              <div role="radiogroup" aria-label="Sport" className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-2">
+                {sportQuery.trim().length > 0 &&
+                !ALL_SPORTS.some((s) => s.id.toLowerCase() === sportQuery.trim().toLowerCase()) ? (
+                  <SportChoiceButton
+                    selected={sport === sportQuery.trim()}
+                    icon={sportEmojiFor(sportQuery.trim())}
+                    label={`Use “${sportQuery.trim()}”`}
+                    onSelect={() => setSport(sportQuery.trim())}
+                  />
+                ) : null}
+                {sport && !ALL_SPORTS.some((s) => s.id === sport) && sport !== sportQuery.trim() ? (
+                  <SportChoiceButton selected icon={sportEmojiFor(sport)} label={sport} onSelect={() => {}} />
+                ) : null}
+                {filteredSports.map((s) => (
+                  <SportChoiceButton
+                    key={s.id}
+                    selected={sport === s.id}
+                    icon={s.icon}
+                    label={s.label}
+                    onSelect={() => setSport(s.id)}
+                  />
+                ))}
+              </div>
+              {sportQuery.trim().length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSports((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                  aria-expanded={showAllSports}
+                >
+                  {showAllSports ? "Fewer sports" : `All ${ALL_SPORTS.length} sports`}
+                  <ChevronDown className={cn("size-3.5 transition-transform", showAllSports && "rotate-180")} aria-hidden />
+                </button>
+              ) : filteredSports.length === 0 ? (
+                <p className="text-xs text-slate-400">No sport matches — use it as typed above.</p>
+              ) : null}
+            </FormSection>
+
+            {/* When — the common case is one tap; the calendar is there for the rest. */}
+            <FormSection
+              icon={Clock}
+              title="When"
+              hint="Players need a real start time."
+              sectionRef={whenSectionRef}
+            >
+              <div className="flex flex-wrap gap-2">
+                {QUICK_START_PRESETS.map(({ label, minutes }) => (
+                  <TogglePill key={minutes} pressed={false} onClick={() => applyQuickStart(minutes)}>
+                    {label}
+                  </TogglePill>
+                ))}
+              </div>
               <Popover open={whenPickerOpen} onOpenChange={handleWhenOpenChange}>
                 <PopoverTrigger asChild>
                   <button
                     type="button"
                     className={cn(
-                      "w-full rounded-xl border-0 bg-slate-950/50 px-3 py-2.5 text-sm text-left text-slate-200",
-                      "focus:outline-none focus:ring-1 focus:ring-primary/35",
-                      !dateTime.trim() && "text-slate-500"
+                      "flex min-h-11 w-full items-center gap-3 rounded-xl border bg-surface-1 px-3 text-left text-[15px] text-slate-100",
+                      "focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                      errorField === "when" ? "border-rose-400/70" : "border-white/10",
+                      !dateTime.trim() && "text-slate-500",
                     )}
-                    aria-label="Date and time of the game"
+                    aria-label={`Date and time of the game: ${whenTriggerLabel}`}
                   >
-                    {whenTriggerLabel}
+                    <CalendarDays className="size-4 shrink-0 text-primary" aria-hidden />
+                    <span className="flex-1">{whenTriggerLabel}</span>
+                    <ChevronDown className="size-4 text-slate-500" aria-hidden />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent
                   align="start"
                   className="z-[100] w-auto max-w-[min(100vw-1.5rem,20rem)] border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-xl"
                 >
-                  {/* Starting soon is the common case — make it one tap, above the calendar. */}
-                  <div className="border-b border-slate-800 p-3">
-                    <span className="mb-2 block text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                      Starting soon
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {QUICK_START_PRESETS.map(({ label, minutes }) => (
-                        <button
-                          key={minutes}
-                          type="button"
-                          onClick={() => applyQuickStart(minutes)}
-                          className={cn(
-                            "rounded-full border border-white/10 bg-slate-950/60 px-3 py-1 text-[12px] font-semibold text-slate-300 transition-colors",
-                            "hover:border-primary/60 hover:text-primary",
-                            "focus:outline-none focus:ring-1 focus:ring-primary/40",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                   <div className="border-b border-slate-800 p-1">
                     <Calendar
                       mode="single"
@@ -869,9 +874,7 @@ export function CreateGameModal({
                   </div>
                   <div className="space-y-3 p-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                        Time
-                      </span>
+                      <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Time</span>
                       <input
                         type="time"
                         value={pickTime}
@@ -879,7 +882,7 @@ export function CreateGameModal({
                         onChange={(e) => setPickTime(e.target.value)}
                         className={cn(
                           "flex-1 rounded-lg border border-white/10 bg-slate-950/80 px-2 py-1.5 text-sm text-slate-200",
-                          "focus:outline-none focus:ring-1 focus:ring-primary/40 [color-scheme:dark]"
+                          "focus:outline-none focus:ring-1 focus:ring-primary/40 [color-scheme:dark]",
                         )}
                         aria-label="Time of the game"
                       />
@@ -904,65 +907,40 @@ export function CreateGameModal({
                   </div>
                 </PopoverContent>
               </Popover>
-            </div>
-            <p className="text-slate-600 text-[10px] mt-1.5">Required — players need a real start time.</p>
-          </div>
+            </FormSection>
 
-          {/* Duration */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <Timer className="w-3.5 h-3.5 text-primary/80" />
-              Duration
-              <span className="ml-1 normal-case tracking-normal text-[10px] font-normal text-slate-600">
-                (how long it runs, not when it starts)
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/5 bg-slate-900/40 p-3 space-y-3">
-              <div className="flex flex-wrap gap-1.5">
-                {durationPresetsForSport(sport).map((preset) => {
-                  const selected = durationMin === preset;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => {
-                        setDurationMin(preset);
-                        setDurationDirty(true);
-                      }}
-                      className={cn(
-                        "rounded-full border px-3 py-1 text-[12px] font-semibold tabular-nums transition-colors",
-                        selected
-                          ? "border-primary bg-primary/15 text-primary"
-                          : "border-white/10 bg-slate-900/50 text-slate-300 hover:border-white/20",
-                      )}
-                      aria-pressed={selected}
-                    >
-                      {formatDurationLabel(preset)}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDurationDirty(true);
-                  }}
-                  className={cn(
-                    "rounded-full border px-3 py-1 text-[12px] font-semibold tabular-nums transition-colors",
-                    !durationPresetsForSport(sport).includes(durationMin)
-                      ? "border-primary bg-primary/15 text-primary"
-                      : "border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/20",
-                  )}
-                >
-                  Custom: {formatDurationLabel(durationMin)}
-                </button>
+            {/* Duration */}
+            <FormSection
+              icon={Timer}
+              title="How long"
+              hint="When this runs out, the pin leaves the map and the chat offers a rematch."
+            >
+              <div className="flex flex-wrap gap-2">
+                {durationPresetsForSport(sport).map((preset) => (
+                  <TogglePill
+                    key={preset}
+                    pressed={durationMin === preset}
+                    onClick={() => {
+                      setDurationMin(preset);
+                      setDurationDirty(true);
+                    }}
+                    className="tabular-nums"
+                  >
+                    {formatDurationLabel(preset)}
+                  </TogglePill>
+                ))}
+                {!durationPresetsForSport(sport).includes(durationMin) ? (
+                  <TogglePill pressed onClick={() => setDurationDirty(true)} className="tabular-nums">
+                    Custom: {formatDurationLabel(durationMin)}
+                  </TogglePill>
+                ) : null}
               </div>
               <RangeSlider
                 min={MIN_DURATION_MIN}
                 // The DB allows up to MAX_DURATION_MIN (8h); the slider reaches 4h,
                 // because dragging through eight hours to pick ninety minutes is a
-                // worse control. A prefill longer than that (a rematch of a very
-                // long game) extends the track rather than silently pinning the
-                // thumb at 4h while the real value stays higher.
+                // worse control. A longer prefill extends the track instead of
+                // pinning the thumb while the real value stays higher.
                 max={Math.max(SLIDER_MAX_DURATION_MIN, durationMin)}
                 step={5}
                 value={durationMin}
@@ -973,243 +951,226 @@ export function CreateGameModal({
                 aria-label="Game duration"
                 aria-valuetext={formatDurationLabel(durationMin)}
               />
-              <p className="text-slate-600 text-[10px]">
-                After this much time, the game pin disappears from the map and the chat flips to “Game ended · Plan rematch”.
-              </p>
-            </div>
-          </div>
+            </FormSection>
 
-          {/* Visibility — promoted from prefs because it now drives chat membership rules. */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              {React.createElement(VISIBILITY_META[req.visibility as VisibilityLabel]?.icon ?? Globe, {
-                className: "w-3.5 h-3.5 text-primary/80",
-              })}
-              Who can see &amp; join
-            </div>
-            <div className="rounded-xl border border-white/5 bg-slate-900/40 p-3 space-y-2">
-              <div className="flex flex-wrap gap-1.5">
+            {/* Players */}
+            <FormSection
+              icon={Users}
+              title="Players"
+              hint={`Up to ${MAX_SPOTS}. Once it's full, more people can still join as subs.`}
+            >
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  className="inline-flex size-11 items-center justify-center rounded-xl bg-surface-2 text-slate-100 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-40"
+                  aria-label="One fewer player"
+                  onClick={() => setSpots((s) => clampSpots(s - 1))}
+                  disabled={spots <= MIN_SPOTS}
+                >
+                  <Minus className="size-4" aria-hidden />
+                </button>
+                <p className="min-w-16 text-center font-display text-2xl font-bold tabular-nums text-white" aria-live="polite">
+                  {spots}
+                </p>
+                <button
+                  type="button"
+                  className="inline-flex size-11 items-center justify-center rounded-xl bg-surface-2 text-slate-100 transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-40"
+                  aria-label="One more player"
+                  onClick={() => setSpots((s) => clampSpots(s + 1))}
+                  disabled={spots >= MAX_SPOTS}
+                >
+                  <Plus className="size-4" aria-hidden />
+                </button>
+                <RangeSlider
+                  className="flex-1"
+                  min={MIN_SPOTS}
+                  max={MAX_SPOTS}
+                  step={1}
+                  value={spots}
+                  onValueChange={(n) => setSpots(clampSpots(n))}
+                  aria-label="Total spots for this game"
+                  aria-valuetext={`${spots} ${spots === 1 ? "spot" : "spots"}`}
+                />
+              </div>
+            </FormSection>
+
+            {/* Visibility — drives chat membership rules. */}
+            <FormSection
+              icon={VISIBILITY_META[req.visibility as VisibilityLabel]?.icon ?? Globe}
+              title="Who can see & join"
+              hint={VISIBILITY_META[req.visibility as VisibilityLabel]?.hint ?? VISIBILITY_META["Public (Map)"].hint}
+            >
+              <div className="flex flex-wrap gap-2">
                 {VISIBILITY_OPTIONS.map((opt) => {
                   const Icon = VISIBILITY_META[opt].icon;
-                  const selected = req.visibility === opt;
                   return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setReq((r) => ({ ...r, visibility: opt }))}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-semibold transition-colors",
-                        selected
-                          ? "border-primary bg-primary/15 text-primary"
-                          : "border-white/10 bg-slate-900/50 text-slate-300 hover:border-white/20",
-                      )}
-                      aria-pressed={selected}
-                    >
+                    <TogglePill key={opt} pressed={req.visibility === opt} onClick={() => setReq((r) => ({ ...r, visibility: opt }))}>
                       <Icon className="size-3.5" aria-hidden />
                       {opt}
-                    </button>
+                    </TogglePill>
                   );
                 })}
               </div>
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                {VISIBILITY_META[req.visibility as VisibilityLabel]?.hint ??
-                  VISIBILITY_META["Public (Map)"].hint}
-              </p>
-            </div>
-          </div>
+            </FormSection>
 
-          {/* Rematch banner — only shown when CreateGameModal was opened from a "Plan rematch" CTA. */}
-          {prefill?.rematchOfTitle ? (
-            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-3 text-[11px] text-cyan-100">
-              <span className="font-semibold">Rematch</span> of{" "}
-              <span className="text-cyan-50">{prefill.rematchOfTitle}</span>. We'll prefill sport, location,
-              roster size, duration, and who-can-join — tweak anything and create.
-            </div>
-          ) : null}
-
-          {/* Name */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <PenLine className="w-3.5 h-3.5 text-primary/80" />
-              Name your game
-            </div>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Friday Night Lights"
-              className="h-9 text-sm bg-slate-900/60 border-white/10 text-slate-200 placeholder:text-slate-600 rounded-xl focus-visible:ring-primary/35"
-            />
-          </div>
-
-          {/* Description under name */}
-          <div>
-            <div className="flex items-center gap-1.5 text-slate-500 text-[11px] font-medium uppercase tracking-wider mb-2">
-              <AlignLeft className="w-3.5 h-3.5 text-primary/80" />
-              Description
-            </div>
-            <Textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What to bring, house rules…"
-              rows={3}
-              className="min-h-[72px] text-sm rounded-xl bg-slate-900/60 border-white/10 text-slate-200 placeholder:text-slate-600 focus-visible:ring-primary/35 resize-none"
-            />
-          </div>
-
-          <Collapsible open={playerPrefsOpen} onOpenChange={setPlayerPrefsOpen}>
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className={cn(
-                  "w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-sm transition-colors",
-                  playerPrefsOpen
-                    ? "border-primary/40 bg-primary/10 text-primary"
-                    : "border-white/10 bg-slate-900/40 text-slate-300 hover:bg-slate-900/60 hover:border-white/15",
-                )}
-              >
-                <span className="flex items-center gap-2 font-medium">
-                  <SlidersHorizontal className="w-4 h-4 text-primary/90 shrink-0" aria-hidden />
-                  Add player preferences &amp; filters
-                </span>
-                <ChevronDown
-                  className={cn("w-4 h-4 shrink-0 text-slate-500 transition-transform", playerPrefsOpen && "rotate-180")}
-                  aria-hidden
-                />
-              </button>
-            </CollapsibleTrigger>
-            <CollapsibleContent className="pt-3 space-y-4">
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Optional details for who should join. These are stored on the game (not map filters).
-              </p>
-
-              <div className="space-y-2">
-                <Label className="text-[11px] uppercase tracking-wide text-slate-500">Skill level</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {LEVEL_OPTIONS.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setReq((r) => ({ ...r, skillLevel: opt }))}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
-                        req.skillLevel === opt
-                          ? "border-primary bg-primary/15 text-primary"
-                          : "border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/20",
-                      )}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
+            {/* Rematch banner — only when opened from a "Plan rematch" CTA. */}
+            {prefill?.rematchOfTitle ? (
+              <div className="rounded-xl bg-cyan-500/10 p-3 text-xs text-cyan-100">
+                <span className="font-semibold">Rematch</span> of{" "}
+                <span className="text-cyan-50">{prefill.rematchOfTitle}</span>. Sport, place, roster size,
+                duration and who can join are filled in — change anything and create.
               </div>
+            ) : null}
 
-              <div className="space-y-2">
-                <Label className="text-[11px] uppercase tracking-wide text-slate-500">Age range</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {AGE_RANGE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setReq((r) => ({ ...r, ageRange: opt }))}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
-                        req.ageRange === opt
-                          ? "border-primary bg-primary/15 text-primary"
-                          : "border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/20",
-                      )}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {/* Name + description */}
+            <FormSection icon={PenLine} title="Name your game">
+              <Input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Friday Night Lights"
+                maxLength={80}
+                className={cn("h-11 text-[15px]", FIELD)}
+                aria-label="Game name"
+              />
+              <Textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="What to bring, house rules… (optional)"
+                rows={3}
+                className={cn("min-h-[88px] resize-none text-[15px]", FIELD)}
+                aria-label="Description"
+              />
+            </FormSection>
 
-              <div className="space-y-2">
-                <Label className="text-[11px] uppercase tracking-wide text-slate-500">Who can join</Label>
-                <div className="flex flex-wrap gap-1.5">
-                  {MATCH_TYPE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setReq((r) => ({ ...r, matchType: opt }))}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
-                        req.matchType === opt
-                          ? "border-primary bg-primary/15 text-primary"
-                          : "border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/20",
-                      )}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] leading-snug text-slate-600">
-                  {req.matchType === SAME_GENDER_MATCH_TYPE
-                    ? "Only players whose gender matches yours will see this game on the map."
-                    : "Anyone can find and join this game."}
+            <Collapsible open={playerPrefsOpen} onOpenChange={setPlayerPrefsOpen}>
+              <CollapsibleTrigger asChild>
+                <button
+                  type="button"
+                  className={cn(
+                    "flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-sm transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+                    playerPrefsOpen ? "bg-primary/10 text-primary" : "bg-surface-1 text-slate-200 hover:bg-surface-2",
+                  )}
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <SlidersHorizontal className="size-4 shrink-0 text-primary/90" aria-hidden />
+                    Player preferences
+                    <span className="font-normal text-slate-400">(optional)</span>
+                  </span>
+                  <ChevronDown
+                    className={cn("size-4 shrink-0 text-slate-500 transition-transform", playerPrefsOpen && "rotate-180")}
+                    aria-hidden
+                  />
+                </button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="space-y-5 pt-4">
+                <p className="text-xs leading-relaxed text-slate-400">
+                  Stored on the game and shown to players — not map filters.
                 </p>
+
+                <div className="space-y-2">
+                  <Label className="text-[11px] uppercase tracking-wide text-slate-400">Skill level</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {LEVEL_OPTIONS.map((opt) => (
+                      <TogglePill key={opt} pressed={req.skillLevel === opt} onClick={() => setReq((r) => ({ ...r, skillLevel: opt }))}>
+                        {opt}
+                      </TogglePill>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="text-[11px] uppercase tracking-wide text-slate-400">Age range</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {AGE_RANGE_OPTIONS.map((opt) => (
+                      <TogglePill key={opt} pressed={req.ageRange === opt} onClick={() => setReq((r) => ({ ...r, ageRange: opt }))}>
+                        {opt}
+                      </TogglePill>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="text-[11px] uppercase tracking-wide text-slate-400">Who can join</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {MATCH_TYPE_OPTIONS.map((opt) => (
+                      <TogglePill key={opt} pressed={req.matchType === opt} onClick={() => setReq((r) => ({ ...r, matchType: opt }))}>
+                        {opt}
+                      </TogglePill>
+                    ))}
+                  </div>
+                  <p className="text-xs leading-snug text-slate-400">
+                    {req.matchType === SAME_GENDER_MATCH_TYPE
+                      ? "Only players whose gender matches yours will see this game on the map."
+                      : "Anyone can find and join this game."}
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="create-game-school" className="text-[11px] uppercase tracking-wide text-slate-400">
+                    School / org (optional)
+                  </Label>
+                  <Input
+                    id="create-game-school"
+                    value={req.school}
+                    onChange={(e) => setReq((r) => ({ ...r, school: e.target.value }))}
+                    placeholder="e.g. Lincoln High"
+                    className={cn("h-10 text-sm", FIELD)}
+                  />
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+
+            {showWarning && nearbyGames.length > 0 ? (
+              <div className="rounded-xl bg-amber-500/10 p-4" role="status">
+                <h3 className="text-sm font-semibold text-amber-300">Similar games nearby</h3>
+                <ul className="mt-1.5 space-y-1 text-xs text-amber-200/90">
+                  {nearbyGames.map((g) => (
+                    <li key={g.id}>
+                      • {g.title} ({g.sport}) around {format(new Date(g.starts_at), "h:mm a")}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-amber-300">Still want a new one? Press Create game again.</p>
               </div>
-
-              <div className="space-y-2">
-                <Label className="text-[11px] uppercase tracking-wide text-slate-500">School / org (optional)</Label>
-                <Input
-                  value={req.school}
-                  onChange={(e) => setReq((r) => ({ ...r, school: e.target.value }))}
-                  placeholder="e.g. Lincoln High"
-                  className="h-9 text-sm bg-slate-900/60 border-white/10 text-slate-200 placeholder:text-slate-600 rounded-xl focus-visible:ring-primary/35"
-                />
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
-
-
-          {showWarning && nearbyGames.length > 0 && (
-            <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 mt-1">
-              <h3 className="text-amber-500 font-semibold mb-1 text-xs">Similar games nearby!</h3>
-              <ul className="text-[11px] text-amber-500/80 mb-2 space-y-1">
-                {nearbyGames.map(g => (
-                  <li key={g.id}>• {g.title} ({g.sport}) starting around {format(new Date(g.starts_at), "h:mm a")}</li>
-                ))}
-              </ul>
-              <p className="text-[11px] text-amber-500">Are you sure you want to create a new game?</p>
-            </div>
-          )}
-            </>
-          )}
-        </div>
-
-        {/* The footer is sticky, so this is the one place a message about the form
-            is guaranteed to be read. It used to render at the bottom of the
-            scroller, which for "pick a date" meant several hundred pixels below
-            both the date field and the button it was blocking. */}
-        <div className="p-4 pt-2 border-t border-white/5 bg-slate-950/80">
-          {error && (
-            <p
-              className="mb-2 rounded-xl bg-rose-500/12 px-3 py-2 text-[13px] leading-snug text-rose-200"
-              role="alert"
-            >
-              {error}
-            </p>
-          )}
-          <Button
-            type="button"
-            onClick={createKind === "note" ? handleSubmitNote : handleSubmit}
-            disabled={!userCoords || loading || (createKind === "note" && !noteBody.trim())}
-            aria-busy={loading}
-            className="w-full h-10 rounded-full bg-gradient-to-r from-primary-tint via-primary to-primary-container text-primary-foreground text-sm font-semibold shadow-[var(--glow-md)] border-0 transition hover:brightness-110 disabled:opacity-60"
-          >
-            {createKind === "note"
-              ? loading
-                ? "Posting…"
-                : "Post note"
-              : submitStage === "checking"
-              ? "Checking the area…"
-              : submitStage === "creating"
-              ? "Creating game…"
-              : "Create game"}
-          </Button>
-        </div>
+            ) : null}
+          </>
+        )}
       </div>
-    </>
+    </PlacePanel>
+  );
+}
+
+/** A sport in the picker: its glyph and name, as a tile you can see from across the screen. */
+function SportChoiceButton({
+  selected,
+  icon,
+  label,
+  onSelect,
+}: {
+  selected: boolean;
+  icon: string;
+  label: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={cn(
+        "flex min-h-12 items-center gap-2.5 rounded-xl px-3 text-left text-sm font-semibold transition-colors",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+        selected
+          ? "bg-primary/15 text-primary ring-1 ring-primary/60"
+          : "bg-surface-1 text-slate-200 hover:bg-surface-2",
+      )}
+    >
+      <span className="text-xl leading-none" aria-hidden>
+        {icon}
+      </span>
+      <span className="min-w-0 truncate">{label}</span>
+    </button>
   );
 }

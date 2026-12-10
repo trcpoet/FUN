@@ -1148,6 +1148,54 @@ export async function createGame(params: {
   return { gameId: data as string | null, error: error ? new Error(error.message) : null };
 }
 
+/**
+ * A name for a spot someone pressed and held — "Lincoln Park, Arlington" — to
+ * prefill the create form's editable "Spot name", the way Google Maps labels a
+ * dropped pin with its address. The same lookup `createGame` falls back to when
+ * no name is given, so what the form shows is what the game would have got.
+ */
+export async function suggestLocationLabel(lat: number, lng: number): Promise<string | null> {
+  return reverseGeocodeLocationLabel(lat, lng);
+}
+
+/**
+ * How many games the signed-in member is hosting right now (open, full or live).
+ * Null when the count could not be read: the create form then lets the server
+ * decide rather than blocking on a check that failed.
+ */
+export async function getActiveHostedGamesCount(): Promise<number | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.rpc("get_active_hosted_games_count");
+  if (error || typeof data !== "number") return null;
+  return data;
+}
+
+export type NearbySimilarGame = { id: string; title: string; sport: string; starts_at: string };
+
+/**
+ * Games of the same sport near a spot around the same time — the "similar games
+ * nearby" warning before a host posts a duplicate. An empty list when the check
+ * itself fails: a warning is advice, and failing to give it must not block posting.
+ */
+export async function checkNearbySimilarGames(params: {
+  sport: string;
+  lat: number;
+  lng: number;
+  startsAt: string;
+  radiusKm?: number;
+}): Promise<NearbySimilarGame[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc("check_nearby_similar_games", {
+    p_sport: params.sport,
+    p_lat: params.lat,
+    p_lng: params.lng,
+    p_starts_at: params.startsAt,
+    p_radius_km: params.radiusKm ?? 5.0,
+  });
+  if (error || !Array.isArray(data)) return [];
+  return data as NearbySimilarGame[];
+}
+
 const ALLOWED_VISIBILITIES: GameVisibility[] = ["public", "friends_only", "invite_only"];
 
 function normalizeVisibility(v: GameVisibility | undefined): GameVisibility {

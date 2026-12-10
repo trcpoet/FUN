@@ -17,11 +17,15 @@ const GameMessengerSheet = React.lazy(() =>
   import("./components/GameMessengerSheet").then((m) => ({ default: m.GameMessengerSheet }))
 );
 import type { MessengerThreadFocus, PlanRematchPayload } from "./components/GameMessengerSheet";
-import type { CreateGamePrefill } from "./components/CreateGameModal";
+import type { CreateGamePrefill, CreateLocationSource } from "./components/CreateGameModal";
 const CreateGameModal = React.lazy(() =>
   import("./components/CreateGameModal").then((m) => ({ default: m.CreateGameModal }))
 );
 import { toast } from "sonner";
+import { AnimatePresence } from "motion/react";
+import { venueDisplayName } from "./lib/venueInfoHelpers";
+import { useIsNarrowViewport } from "../hooks/useIsNarrowViewport";
+import { PLACE_PANEL_FRACTION, PLACE_PANEL_MIN_WIDTH_PX } from "./map/mapConfig";
 import { FiltersModal, type FiltersState, DEFAULT_FILTERS } from "./components/FiltersModal";
 import { useGeolocation, getLastKnownCoords } from "../hooks/useGeolocation";
 import { prefetchFeed as prefetchFeedData } from "../lib/feedQueries";
@@ -355,8 +359,14 @@ export default function App() {
   /** Which half the create sheet opens on — the venue card can ask for "note". */
   const [createGameKind, setCreateGameKind] = useState<"game" | "note">("game");
   const [createGameCoords, setCreateGameCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [createGameAnchorPoint, setCreateGameAnchorPoint] = useState<{ x: number; y: number } | null>(null);
   const [createGameLocationLabel, setCreateGameLocationLabel] = useState<string | null>(null);
+  /** Where the create panel's spot came from — decides how its location card reads. */
+  const [createGameSource, setCreateGameSource] = useState<CreateLocationSource>("pin");
+  /** The venue the create panel was opened from, for its "Back to <venue>" arrow. */
+  const [createFromVenue, setCreateFromVenue] = useState<VenueSelection | null>(null);
+  /** The map's venue or game panel is open (reported by MapboxMap). */
+  const [mapPlacePanelOpen, setMapPlacePanelOpen] = useState(false);
+  const narrowViewport = useIsNarrowViewport();
   const [createGamePrefill, setCreateGamePrefill] = useState<CreateGamePrefill | null>(null);
   const [joinedGameIds, setJoinedGameIds] = useState<Set<string>>(new Set());
   const [hostGameIds, setHostGameIds] = useState<Set<string>>(new Set());
@@ -369,13 +379,9 @@ export default function App() {
    * close animation and their internal state survive.
    */
   const [messengerMounted, setMessengerMounted] = useState(false);
-  const [createGameMounted, setCreateGameMounted] = useState(false);
   useEffect(() => {
     if (messagesOpen) setMessengerMounted(true);
   }, [messagesOpen]);
-  useEffect(() => {
-    if (createGameOpen) setCreateGameMounted(true);
-  }, [createGameOpen]);
   const [messengerFocus, setMessengerFocus] = useState<MessengerThreadFocus | null>(null);
   const [mapNotes, setMapNotes] = useState<MapNoteRow[]>([]);
   const [activeMapNote, setActiveMapNote] = useState<MapNoteRow | null>(null);
@@ -773,8 +779,9 @@ export default function App() {
         return;
       }
       setCreateGameCoords({ lat: here.lat, lng: here.lng });
-      setCreateGameAnchorPoint(null);
       setCreateGameLocationLabel(null);
+      setCreateGameSource("here");
+      setCreateFromVenue(null);
       setCreateGameKind("game");
       setCreateGameOpen(true);
       strip();
@@ -1168,12 +1175,15 @@ export default function App() {
           ensureSession={ensureSession}
           mapCameraRequest={mapCameraRequest}
           gamePopupRequest={gamePopupRequest}
-          onMapLongPress={async (lat, lng, viewportPoint) => {
+          onMapLongPress={async (lat, lng) => {
             if (!(await ensureSession("create"))) return;
+            // With the create panel already open (beside the map on a wide screen), this
+            // moves its pin: the form keeps what was typed, because it only resets when it opens.
             setCreateGameCoords({ lat, lng });
-            setCreateGameAnchorPoint(viewportPoint ?? null);
             setCreateGameLocationLabel(null);
-            setCreateGameKind("game");
+            setCreateGameSource("pin");
+            setCreateFromVenue(null);
+            if (!createGameOpen) setCreateGameKind("game");
             setCreateGameOpen(true);
           }}
           onMapDoubleTap={(lat, lng) => {
@@ -1185,37 +1195,30 @@ export default function App() {
             setMapSearchEpoch((n) => n + 1);
             refetchGames(); // bypasses the 75s nearby cache
           }}
-          onCreateGameAtVenue={async (venue, viewportPoint) => {
-            if (!(await ensureSession("create"))) return;
+          onCreateGameAtVenue={async (venue) => {
+            // Check first, swap second: a guest's sign-in sheet opens over the venue they
+            // were looking at, and brings them back to it.
+            if (!(await ensureSession("create", returnToForVenue(venue.id)))) return;
+            setSelectedVenue(null);
             setCreateGameCoords({ lat: venue.center.lat, lng: venue.center.lng });
-            setCreateGameAnchorPoint(viewportPoint ?? null);
-            const prettyLabel = (s: string | undefined | null) => {
-              const raw = s?.trim();
-              if (!raw) return null;
-              return raw.replace(/_/g, " ").replace(/\s+/g, " ");
-            };
-
-            const name = prettyLabel(venue.name);
-            const sport = prettyLabel(venue.sport);
-            const leisure = prettyLabel(venue.leisure);
-            const locationParts = [
-              name ??
-                (sport && leisure ? `${sport} ${leisure}` : sport ?? leisure ?? "Sports venue"),
-              prettyLabel(venue.website),
-              venue.opening_hours?.trim() || null,
-            ].filter(Boolean);
-            setCreateGameLocationLabel(locationParts.join(" · "));
+            setCreateGameLocationLabel(venueDisplayName(venue));
+            setCreateGameSource("venue");
+            setCreateFromVenue(venue);
             setCreateGameKind("game");
             setCreateGameOpen(true);
           }}
-          onCreateNoteAtVenue={async (venue, viewportPoint) => {
-            if (!(await ensureSession("create"))) return;
+          onCreateNoteAtVenue={async (venue) => {
+            if (!(await ensureSession("create", returnToForVenue(venue.id)))) return;
+            setSelectedVenue(null);
             setCreateGameCoords({ lat: venue.center.lat, lng: venue.center.lng });
-            setCreateGameAnchorPoint(viewportPoint ?? null);
-            setCreateGameLocationLabel(venue.name?.trim() || null);
+            setCreateGameLocationLabel(venueDisplayName(venue));
+            setCreateGameSource("venue");
+            setCreateFromVenue(venue);
             setCreateGameKind("note");
             setCreateGameOpen(true);
           }}
+          draftPin={createGameOpen ? (createGameCoords ?? effectiveUserCoords ?? null) : null}
+          onPlacePanelChange={setMapPlacePanelOpen}
           centerOnUserTrigger={centerOnUserTrigger}
           enable3D={true}
           userAvatarUrl={avatarUrl ?? null}
@@ -1351,10 +1354,22 @@ export default function App() {
         onVenueSportIntentChange={handleVenueSportIntentChange}
       />
 
-      <div className="absolute bottom-0 left-0 right-0 z-40 pointer-events-none flex flex-col justify-end">
+      {/*
+        On a wide screen a place panel covers the left part of the window; the strip
+        and its centre Map button move into the half that is still map, instead of
+        sitting on the panel's edge.
+      */}
+      <div
+        className="absolute bottom-0 left-0 right-0 z-40 pointer-events-none flex flex-col justify-end"
+        style={
+          (mapPlacePanelOpen || createGameOpen) && !narrowViewport
+            ? { left: `max(${PLACE_PANEL_MIN_WIDTH_PX}px, ${PLACE_PANEL_FRACTION * 100}vw)` }
+            : undefined
+        }
+      >
         {/* One nudge, above everything else on the map: the best game in a sport
             you actually play, close enough in time to reach. Silent otherwise. */}
-        {!messagesOpen && !selectedGame ? (
+        {!messagesOpen && !selectedGame && !mapPlacePanelOpen && !createGameOpen ? (
           <div className="pointer-events-none absolute bottom-[104px] left-0 right-0 z-40">
             <SuggestedGamePrompt
               lat={gamesFetchLat}
@@ -1413,8 +1428,9 @@ export default function App() {
             return;
           }
           setCreateGameCoords({ lat: payload.lat, lng: payload.lng });
-          setCreateGameAnchorPoint(null);
           setCreateGameLocationLabel(payload.locationLabel ?? null);
+          setCreateGameSource("rematch");
+          setCreateFromVenue(null);
           setCreateGameKind("game");
           setCreateGamePrefill({
             sport: payload.sport,
@@ -1477,16 +1493,32 @@ export default function App() {
         }}
       />
 
-      {createGameMounted ? (
+      <AnimatePresence>
+      {createGameOpen ? (
       <CreateGameModal
+        key="create-panel"
         open={createGameOpen}
         onOpenChange={(next) => {
           setCreateGameOpen(next);
-          if (!next) setCreateGamePrefill(null);
+          if (!next) {
+            setCreateGamePrefill(null);
+            setCreateFromVenue(null);
+          }
         }}
         userCoords={createGameCoords ?? effectiveUserCoords}
         locationLabel={createGameLocationLabel}
-        anchorPoint={createGameAnchorPoint}
+        locationSource={createGameSource}
+        onBack={
+          createFromVenue
+            ? () => {
+                const venue = createFromVenue;
+                setCreateGameOpen(false);
+                setCreateFromVenue(null);
+                setSelectedVenue(venue);
+              }
+            : undefined
+        }
+        backLabel={createFromVenue ? `Back to ${venueDisplayName(createFromVenue)}` : undefined}
         prefill={createGamePrefill}
         initialKind={createGameKind}
         onSuccess={async (gameId) => {
@@ -1522,6 +1554,7 @@ export default function App() {
         }}
       />
       ) : null}
+      </AnimatePresence>
 
       <SignInGate
         action={signInGate}
