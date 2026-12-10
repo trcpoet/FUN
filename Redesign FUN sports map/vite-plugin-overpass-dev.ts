@@ -4,7 +4,7 @@ import { loadEnv, type Plugin } from "vite";
 /** Vite middleware runs outside the client env graph — hydrate server-only .env keys here. */
 function applyServerEnv(mode: string, root: string): void {
   const env = loadEnv(mode, root, "");
-  for (const key of ["SUPABASE_URL", "VITE_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "WORLD_NEWS_API_KEY", "GOOGLE_PLACES_API_KEY", "VITE_MAPBOX_ACCESS_TOKEN", "MAPBOX_ACCESS_TOKEN"] as const) {
+  for (const key of ["SUPABASE_URL", "VITE_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY", "WORLD_NEWS_API_KEY", "GOOGLE_PLACES_API_KEY", "VITE_MAPBOX_ACCESS_TOKEN", "MAPBOX_ACCESS_TOKEN", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PUBLIC_ORIGIN", "VITE_PUBLIC_ORIGIN"] as const) {
     const value = env[key]?.trim();
     if (value) process.env[key] = value;
   }
@@ -96,7 +96,10 @@ export function overpassDevProxy(): Plugin {
             urlPath === "/api/venue-enrich" ||
             urlPath === "/api/venue-photo" ||
             urlPath === "/api/directions" ||
-            urlPath === "/api/local-news";
+            urlPath === "/api/local-news" ||
+            urlPath === "/api/shop-checkout" ||
+            urlPath === "/api/shop-checkout-confirm" ||
+            urlPath === "/api/stripe-webhook";
           if (isApiRoute) applyServerEnv(mode, root);
 
           // Legacy direct Overpass proxy (kept for any other callers)
@@ -189,6 +192,33 @@ export function overpassDevProxy(): Plugin {
               await forwardToApiHandler(req, res, handler, "");
             } catch (err) {
               console.error("[venue-photo proxy] failed:", err);
+              res.setHeader("Content-Type", "application/json");
+              res.statusCode = 500;
+              res.end(JSON.stringify({ success: false, error: { code: "PROXY_ERROR", message: "Dev proxy failed" } }));
+            }
+            return;
+          }
+
+          // The shop's checkout routes run their real Edge handlers, as in production.
+          // The webhook reads the raw body for its signature, so it is passed through untouched.
+          if (
+            urlPath === "/api/shop-checkout" ||
+            urlPath === "/api/shop-checkout-confirm" ||
+            urlPath === "/api/stripe-webhook"
+          ) {
+            if (req.method === "OPTIONS") { res.statusCode = 204; res.end(); return; }
+            if (req.method !== "POST") { res.statusCode = 405; res.end(); return; }
+            try {
+              const body = await readBody(req);
+              const mod =
+                urlPath === "/api/shop-checkout"
+                  ? await import("./api/shop-checkout")
+                  : urlPath === "/api/shop-checkout-confirm"
+                    ? await import("./api/shop-checkout-confirm")
+                    : await import("./api/stripe-webhook");
+              await forwardToApiHandler(req, res, mod.default, body);
+            } catch (err) {
+              console.error(`[${urlPath} proxy] failed:`, err);
               res.setHeader("Content-Type", "application/json");
               res.statusCode = 500;
               res.end(JSON.stringify({ success: false, error: { code: "PROXY_ERROR", message: "Dev proxy failed" } }));

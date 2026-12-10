@@ -44,6 +44,10 @@ Server-only (for `/api/` routes on Vercel):
 - `GOOGLE_PLACES_API_KEY` — `venue-enrich`, `venue-photo`
 - `WORLD_NEWS_API_KEY` — `local-news`
 - `MAPBOX_ACCESS_TOKEN` — `directions` (falls back to `VITE_MAPBOX_ACCESS_TOKEN`)
+- `STRIPE_SECRET_KEY` — `shop-checkout`, `shop-checkout-confirm`, `stripe-webhook` (test key `sk_test_…`
+  while the shop is in test mode; checkout answers 503 "payments aren't set up" without it)
+- `STRIPE_WEBHOOK_SECRET` — `stripe-webhook` (`whsec_…` from the Stripe endpoint pointed at `/api/stripe-webhook`)
+- `SUPABASE_ANON_KEY` — the shop routes verify the member's JWT with it (falls back to `VITE_SUPABASE_ANON_KEY`)
 
 ## Database Setup & Schema
 
@@ -93,7 +97,8 @@ functions, grants). Regenerate it after applying anything:
 │   │   └── main.tsx             ← App entry + BrowserRouter
 │   ├── api/                     ← Vercel serverless routes: overpass, osm-venues-import,
 │   │                              warm-venues, auto-cache-venues, venue-enrich, venue-photo,
-│   │                              invite-preview, directions, geo, local-news
+│   │                              invite-preview, directions, geo, local-news,
+│   │                              shop-checkout, shop-checkout-confirm, stripe-webhook
 │   ├── server/lib/              ← Logic the routes share (unit-tested)
 │   ├── scripts/                 ← dump-schema, check-vercel-json, import-osm-venues, OG card
 │   ├── supabase/                ← Database layer
@@ -126,6 +131,13 @@ functions, grants). Regenerate it after applying anything:
 3. **Venue Loading**: Read from the database only (`get_venues_in_bbox`, nearest first). A cache miss fires a non-blocking `/api/warm-venues` request that imports from Overpass server-side, and the map picks the rows up on its next read. Mapbox clusters the pins natively.
 4. **Chat Inboxes**: Prefetched on idle after sign-in so the messenger opens instantly
 5. **Messaging**: Game chat → Supabase Realtime on `game_messages` table; DMs use `dm_threads`/`dm_messages`
+6. **Shop**: `/shop` pages read the catalog through `shop_*` / `get_shop_*` RPCs (same for guests and
+   members — the catalog names no one). The bag is local-first (`src/lib/shop/cartStore.ts`): a
+   guest's lives in localStorage, a member's is mirrored to `shop_cart_items` and merged in at
+   sign-in. Checkout is `POST /api/shop-checkout` → `shop_create_pending_order` (service role:
+   prices lines from the DB, reserves stock, adults only) → Stripe Checkout → back to
+   `/shop/orders/:id`, confirmed by `/api/shop-checkout-confirm` and by `/api/stripe-webhook`
+   (both call the idempotent `shop_mark_order_paid`)
 
 ## Dev Conventions (Critical)
 
@@ -144,6 +156,20 @@ account at the moment it is tapped, and returns the person to what they tapped.
   `SignInGate`, the page-level equivalent is `RequireMember`.
 - Auth lives in exactly one place: the Profile tab. `/login` and `/signup` are aliases that
   redirect there. There are no auth controls on the map.
+
+### The shop's rules
+- Prices and stock are decided in the database, never by the client: the bag sends variant ids
+  and quantities; `shop_create_pending_order` prices every line and holds stock for the Stripe
+  session. Money is integer cents end to end; `formatPrice` turns it into text at the edge.
+- Orders, stock and the `shop` storage bucket are written only by service_role. Members read
+  their own orders; nothing a client can call creates, prices or pays an order.
+- Reservations lapse on their own (`expires_at`); nothing has to run to free stock.
+- Catalog data is `server/lib/shopCatalog.ts`, written by `npx tsx scripts/seed-shop.mts`
+  (idempotent; existing SKUs keep their stock unless `--reset-stock`). Product photos go in the
+  gitignored `scripts/shop-images/<slug>/<colorway-key>.webp` and are uploaded by the seed;
+  without one a product shows a designed placeholder.
+- Stripe is called over REST from Edge (`server/lib/stripe.ts`), API version pinned. Keep test
+  keys until the Terms of Sale (`src/lib/legal.ts`) and company details are real.
 
 ### Centralized API Rule
 **Never call `supabase` directly from components.** All data operations go through `src/lib/api.ts`. This:
@@ -206,6 +232,10 @@ The app uses localStorage flags like `fun_profiles_athlete_column` to gracefully
 | `src/app/map/mapConfig.ts` | Tunable map UX constants |
 | `src/app/lib/sportsVenues.ts` | Venue reads: database only; a cache miss asks `/api/warm-venues` to import in the background |
 | `src/lib/guestRpc.ts` | Picks the member or guest read RPC by session, in one place |
+| `src/lib/shop/` | Shop data layer: `shopApi.ts` (re-exported by `api.ts`), filters, bag store, pure logic |
+| `src/app/pages/shop/` | `/shop`, `/shop/browse`, `/shop/p/:slug`, `/shop/cart`, `/shop/saved`, `/shop/orders[/:id]` |
+| `server/lib/shopCatalog.ts` | The catalog as data (seeded by `scripts/seed-shop.mts`) |
+| `server/lib/stripe.ts`, `server/lib/shopCheckout.ts` | Stripe over REST + WebCrypto; checkout route helpers |
 | `supabase/schema.sql` | Generated snapshot of production: tables, RLS policies, RPCs, grants |
 | `vercel.json` | Rewrites (`/g/:token` → `/api/invite-preview`, then the SPA catch-all) |
 
