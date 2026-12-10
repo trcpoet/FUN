@@ -140,7 +140,7 @@ export function VenueReviewsSection({ venue, ensureSession, onSummaryChange }: P
               </span>
             </span>
           ) : (
-            <span className="text-xs text-slate-500">Be the first</span>
+            <span className="text-xs text-slate-400">Be the first</span>
           )}
         </span>
         <ChevronDown

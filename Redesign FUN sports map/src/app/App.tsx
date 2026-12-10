@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Loader2 } from "lucide-react";
-import { useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate, useNavigationType } from "react-router";
 import type { MapCameraRequest, VenueSelection } from "./components/mapboxMapTypes";
 import { prefetchMapboxGl } from "./lib/mapboxCached";
 import { FunOrbitLoader } from "./components/FunOrbitLoader";
@@ -71,6 +71,7 @@ import { gameMatchesFilters, countMatchingGames, deriveDefaultFiltersFromProfile
 import { readLocationVisibility, writeLocationVisibility, type LocationVisibilityMode } from "../lib/locationVisibility";
 import { readFollowedIds, writeFollowedIds } from "../lib/localFollows";
 import { profileAuthPath, returnToForGame, returnToForNote, returnToForVenue } from "../lib/guestAccess";
+import { forgetMapVenue, takeMapVenue, venueMapActionFrom, type VenueMapAction } from "../lib/venuePath";
 import { updateMyPresence, migrateLocalFollowsToDb } from "../lib/api";
 import { StarRating } from "./components/ui/StarRating";
 import { NoteThreadDialog } from "./components/feed/NoteThreadDialog";
@@ -325,6 +326,7 @@ export default function App() {
   const { stats } = useUserStats({ enabled: secondaryReady });
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const { notifications, markRead } = useNotifications({ enabled: secondaryReady });
   const messagesUnreadCount = useUnread().total;
   const [locationVisibility, setLocationVisibility] = useState<LocationVisibilityMode>(() => readLocationVisibility());
@@ -577,13 +579,45 @@ export default function App() {
     );
   }, [location.search, location.pathname, navigate]);
 
-  // Deep link from Feed Hot Picks → map venue focus (centers + opens the venue popup).
+  /**
+   * Back from a venue's own page lands here with that venue remembered (the map unmounted
+   * when the page opened): reopen its panel, through the same deep link a shared link uses.
+   * Any other arrival — a link, a tab, a fresh load of another path — forgets it.
+   */
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const linked = params.has("focusVenueId") || params.has("focusGameId") || params.has("focusNoteId");
+    const back = navigationType === "POP" && !linked ? takeMapVenue() : null;
+    if (!back) {
+      forgetMapVenue();
+      return;
+    }
+    params.set("focusVenueId", back);
+    navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: true });
+    // Once, on arrival: later navigations within the map are not "coming back".
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * What the venue page asked the map to do once the venue is open (`&then=`): the route,
+   * the create form and the note form live here, not on the page. Run by an effect further
+   * down, after the handlers it needs exist.
+   */
+  const [pendingVenueAction, setPendingVenueAction] = useState<{
+    venue: VenueSelection;
+    action: VenueMapAction;
+  } | null>(null);
+
+  // Deep link from Feed Hot Picks, a venue page or a shared link → map venue focus
+  // (centers + opens the venue panel), optionally followed by `&then=route|create|note`.
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const vid = params.get("focusVenueId");
     if (!vid) return;
+    const then = venueMapActionFrom(params.get("then"));
     const strip = () => {
       params.delete("focusVenueId");
+      params.delete("then");
       navigate(
         { pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" },
         { replace: true },
@@ -602,6 +636,7 @@ export default function App() {
       setMapSearchLocationName(venue.name?.trim() || "Venue");
       handleCenterOnCoords({ lat: venue.center.lat, lng: venue.center.lng });
       setSelectedVenue(venue);
+      if (then) setPendingVenueAction({ venue, action: then });
       strip();
     });
   }, [location.pathname, location.search, navigate]);
@@ -758,6 +793,43 @@ export default function App() {
     },
     [currentUserId]
   );
+
+  /** Start a game or leave a note at a venue: check first, swap second. */
+  const openCreateAtVenue = useCallback(
+    async (venue: VenueSelection, kind: "game" | "note") => {
+      // A guest's sign-in sheet opens over the venue they were looking at, and brings
+      // them back to it.
+      if (!(await ensureSession("create", returnToForVenue(venue.id)))) return;
+      setSelectedVenue(null);
+      setCreateGameCoords({ lat: venue.center.lat, lng: venue.center.lng });
+      setCreateGameLocationLabel(venueDisplayName(venue));
+      setCreateGameSource("venue");
+      setCreateFromVenue(venue);
+      setCreateGameKind(kind);
+      setCreateGameOpen(true);
+    },
+    [ensureSession]
+  );
+
+  useEffect(() => {
+    if (!pendingVenueAction) return;
+    const { venue, action } = pendingVenueAction;
+    setPendingVenueAction(null);
+    if (action === "create" || action === "note") {
+      void openCreateAtVenue(venue, action === "create" ? "game" : "note");
+      return;
+    }
+    if (!(userCoords ?? lastKnownCoords)) {
+      toast("Turn on location to see the route", {
+        description: "The venue is open on the map — Directions in its panel works without it.",
+      });
+      return;
+    }
+    void handleNavigateTo(
+      { lat: venue.center.lat, lng: venue.center.lng },
+      { label: venueDisplayName(venue) }
+    );
+  }, [pendingVenueAction, openCreateAtVenue, handleNavigateTo, userCoords, lastKnownCoords]);
 
   /**
    * `?host=1` — "Host one", from the feed's empty state.
@@ -1206,28 +1278,8 @@ export default function App() {
             setMapSearchEpoch((n) => n + 1);
             refetchGames(); // bypasses the 75s nearby cache
           }}
-          onCreateGameAtVenue={async (venue) => {
-            // Check first, swap second: a guest's sign-in sheet opens over the venue they
-            // were looking at, and brings them back to it.
-            if (!(await ensureSession("create", returnToForVenue(venue.id)))) return;
-            setSelectedVenue(null);
-            setCreateGameCoords({ lat: venue.center.lat, lng: venue.center.lng });
-            setCreateGameLocationLabel(venueDisplayName(venue));
-            setCreateGameSource("venue");
-            setCreateFromVenue(venue);
-            setCreateGameKind("game");
-            setCreateGameOpen(true);
-          }}
-          onCreateNoteAtVenue={async (venue) => {
-            if (!(await ensureSession("create", returnToForVenue(venue.id)))) return;
-            setSelectedVenue(null);
-            setCreateGameCoords({ lat: venue.center.lat, lng: venue.center.lng });
-            setCreateGameLocationLabel(venueDisplayName(venue));
-            setCreateGameSource("venue");
-            setCreateFromVenue(venue);
-            setCreateGameKind("note");
-            setCreateGameOpen(true);
-          }}
+          onCreateGameAtVenue={(venue) => openCreateAtVenue(venue, "game")}
+          onCreateNoteAtVenue={(venue) => openCreateAtVenue(venue, "note")}
           draftPin={createGameOpen ? (createGameCoords ?? effectiveUserCoords ?? null) : null}
           onPlacePanelChange={setMapPlacePanelOpen}
           onEditGame={(game) => {

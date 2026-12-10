@@ -31,6 +31,13 @@ type Props = {
    * on the image; `inset` is a rounded feature image with them underneath.
    */
   variant?: "hero" | "inset";
+  /**
+   * Tapping the picture itself opens this — the venue's own page, from the map's panel.
+   * The photo controls stay their own buttons above it, and a swipe is still a swipe.
+   */
+  onOpen?: () => void;
+  /** The accessible name of that tap target. */
+  openLabel?: string;
 };
 
 /**
@@ -55,6 +62,8 @@ export function VenuePhotoCarousel({
   onDeletePhoto,
   onReportPhoto,
   variant = "inset",
+  onOpen,
+  openLabel,
 }: Props) {
   const [api, setApi] = useState<CarouselApi>();
   const [active, setActive] = useState(0);
@@ -101,6 +110,17 @@ export function VenuePhotoCarousel({
     ? "absolute inset-0 bg-[linear-gradient(to_bottom,rgba(2,6,23,0.55),transparent_28%,transparent_55%,var(--background))]"
     : "absolute inset-0 bg-gradient-to-t from-background via-transparent to-transparent";
 
+  // Rendered after the image and its scrim and before the controls, so the controls stay on top.
+  const openTarget = onOpen ? (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={openLabel ?? `Open the page for ${title}`}
+      title={openLabel ?? `Open the page for ${title}`}
+      className="absolute inset-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60"
+    />
+  ) : null;
+
   if (visible.length === 0) {
     const showFallbackImage = Boolean(fallbackImageUrl) && !fallbackFailed;
     return (
@@ -123,6 +143,7 @@ export function VenuePhotoCarousel({
             </div>
           )}
           <div className={scrim} />
+          {openTarget}
           {hero && onAddPhoto && !loading ? (
             <button
               type="button"
@@ -248,6 +269,8 @@ export function VenuePhotoCarousel({
                   <div className="absolute inset-0 bg-white/[0.03]" />
                 )}
                 <div className={scrim} />
+                {/* One tap target, on the slide in view — not one tab stop per slide. */}
+                {i === active ? openTarget : null}
               </div>
             </CarouselItem>
           ))}

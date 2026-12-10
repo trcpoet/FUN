@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  ChevronRight,
+  Map as MapIcon,
   MapPin,
   Navigation,
   Share2,
@@ -62,6 +65,7 @@ import { PlacePanel, PanelBarButton } from "./place/PlacePanel";
 import { MetaLine } from "./cards/MetaLine";
 import { DetailSection } from "./cards/DetailRow";
 import { NoteTimeLeft } from "./NoteTimeLeft";
+import { rememberMapVenue, venuePagePath } from "../../lib/venuePath";
 
 /**
  * A venue, in the place panel: full screen on a phone, the left half of the
@@ -132,6 +136,13 @@ type VenueInfoPopupProps = {
   ensureSession?: () => Promise<boolean>;
   /** The same gate, worded for suggesting a fix to the venue's facts. */
   ensureEditSession?: () => Promise<boolean>;
+  /**
+   * `overlay` (default): the panel over the map, which links to the venue's own page.
+   * `page`: that page, at `/venues/…` (see `VenuePage`).
+   */
+  layout?: "overlay" | "page";
+  /** The page's way back to the map, focused on this venue. */
+  onShowOnMap?: () => void;
 };
 
 /**
@@ -297,8 +308,27 @@ export function VenueInfoPopup({
   currentUserId = null,
   ensureSession,
   ensureEditSession,
+  layout = "overlay",
+  onShowOnMap,
 }: VenueInfoPopupProps) {
   const reduceMotion = useReducedMotion();
+  const navigate = useNavigate();
+  const isPage = layout === "page";
+  const TitleTag = isPage ? "h1" : "h2";
+  // On the page the name is the h1, so the side card and each tab get an h2 of their own
+  // and the sections inside (h3) step down from it — as they do under the dialog's h2.
+  const AsideHeading = isPage ? "h2" : "h3";
+  const tabHeading = (label: string) => (isPage ? <h2 className="sr-only">{label}</h2> : null);
+  const pagePath = venuePagePath(venue.id);
+
+  /**
+   * From the map's panel to the venue's own page. The map unmounts on the way, so the
+   * venue is remembered for App to reopen when Back returns to the map.
+   */
+  const openFullPage = useCallback(() => {
+    rememberMapVenue(venue.id);
+    navigate(venuePagePath(venue.id));
+  }, [navigate, venue.id]);
   const [tab, setTab] = useState<Tab>("games");
   const [details, setDetails] = useState<VenueSelection>(venue);
   /**
@@ -673,9 +703,11 @@ export function VenueInfoPopup({
   };
 
   const handleShare = async () => {
+    // The venue's own page: it opens signed out, and it is a page rather than a map state.
+    const pageUrl = `${window.location.origin}${pagePath}`;
     const coordsLine = `📍 ${formatCoords(details.center.lat, details.center.lng)}`;
-    const text = [title, sub, coordsLine, mapsHref].filter(Boolean).join("\n");
-    const shareData: ShareData = { title, text, url: mapsHref };
+    const text = [title, sub, coordsLine, pageUrl].filter(Boolean).join("\n");
+    const shareData: ShareData = { title, text, url: pageUrl };
     const canNativeShare =
       typeof navigator.share === "function" && (!navigator.canShare || navigator.canShare(shareData));
     if (canNativeShare) {
@@ -688,9 +720,9 @@ export function VenueInfoPopup({
     }
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("Copied", { description: "The venue and its directions link are on your clipboard." });
+      toast.success("Copied", { description: "The venue and its link are on your clipboard." });
     } catch {
-      window.prompt("Copy this venue link:", mapsHref);
+      window.prompt("Copy this venue link:", pageUrl);
     }
   };
 
@@ -741,6 +773,7 @@ export function VenueInfoPopup({
   return (
     <PlacePanel
       kind="venue"
+      layout={layout}
       title={title}
       onClose={onClose}
       barActions={({ onImage }) => (
@@ -769,18 +802,25 @@ export function VenueInfoPopup({
           onAddPhoto={() => void handleAddPhoto()}
           onDeletePhoto={(photoId) => void handleDeletePhoto(photoId)}
           onReportPhoto={(photoId) => void handleReportPhoto(photoId)}
+          onOpen={isPage ? undefined : openFullPage}
+          openLabel={`Open the page for ${title}`}
         />
       }
       aside={
         <div className="space-y-4 rounded-xl bg-surface-1 p-5 shadow-[var(--glow-md)]">
           <div>
-            <h3 className="font-display text-lg font-bold text-white">Play here</h3>
+            <AsideHeading className="font-display text-lg font-bold text-white">Play here</AsideHeading>
             <p className="mt-1 text-sm leading-relaxed text-slate-400">{playHereLine}</p>
           </div>
           <div className="flex flex-col gap-2">
             {canStartGame ? (
               <ActionPill icon={Plus} onClick={startGame} primary>
                 Start a game here
+              </ActionPill>
+            ) : null}
+            {isPage && onShowOnMap ? (
+              <ActionPill icon={MapIcon} onClick={onShowOnMap}>
+                Show on map
               </ActionPill>
             ) : null}
             {routeAction}
@@ -808,9 +848,10 @@ export function VenueInfoPopup({
       {/* Name, where, open or not, rating — everything that decides whether you would go. */}
       <header className="pt-2">
         <MetaLine icon={MapPin}>{whereLine}</MetaLine>
-        <h2 className="mt-2 font-display text-2xl font-bold leading-tight tracking-tight text-white @md:text-3xl">
+        {/* The page's one h1; inside the map's dialog the name stays an h2. */}
+        <TitleTag className="mt-2 font-display text-2xl font-bold leading-tight tracking-tight text-white @md:text-3xl">
           {title}
-        </h2>
+        </TitleTag>
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-400">
           <span>{sub}</span>
           {/* Renders nothing unless the hours can be answered honestly. */}
@@ -845,6 +886,11 @@ export function VenueInfoPopup({
 
       {/* The action row: where Google Maps puts Directions, Save and Share. */}
       <div className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-hide @md:-mx-6 @md:px-6">
+        {isPage && onShowOnMap ? (
+          <ActionPill icon={MapIcon} onClick={onShowOnMap}>
+            Show on map
+          </ActionPill>
+        ) : null}
         {routeAction}
         {canRoute ? (
           <GoogleMapsLinkButton href={mapsHref} className="rounded-full border-0 bg-surface-2 hover:bg-surface-3" />
@@ -935,6 +981,7 @@ export function VenueInfoPopup({
 
       {tab === "games" ? (
         <div id="venue-panel-games" role="tabpanel" aria-labelledby="venue-tab-games" className="pt-4">
+          {tabHeading("Games")}
           {gamesNearby.length > 0 || gamesNearbyRing.length > 0 ? (
             <div className="space-y-5">
               {gamesNearby.length > 0 ? (
@@ -1013,6 +1060,7 @@ export function VenueInfoPopup({
 
       {tab === "notes" ? (
         <div id="venue-panel-notes" role="tabpanel" aria-labelledby="venue-tab-notes" className="pt-4">
+          {tabHeading("Notes")}
           {notesAtVenue.length > 0 ? (
             <ul className="space-y-2">
               {notesAtVenue.map((note) => (
@@ -1061,6 +1109,7 @@ export function VenueInfoPopup({
           venue, so they share a tab and the strip stays at four labels. */}
       {tab === "reviews" ? (
         <div id="venue-panel-reviews" role="tabpanel" aria-labelledby="venue-tab-reviews" className="-mx-4 pt-1">
+          {tabHeading("Reviews")}
           <VenueReviewsSection venue={details} currentUserId={currentUserId} ensureSession={ensureSession} />
           <VenueCommentsSection venue={details} currentUserId={currentUserId} ensureSession={ensureSession} />
         </div>
@@ -1068,6 +1117,30 @@ export function VenueInfoPopup({
 
       {tab === "about" ? (
         <div id="venue-panel-about" role="tabpanel" aria-labelledby="venue-tab-about" className="space-y-6 pt-5">
+          {tabHeading("About")}
+          {/* The map's panel is a glance; the venue's own page is where it all lives. A real
+              link, so it can be opened in a new tab or copied. */}
+          {!isPage ? (
+            <a
+              href={pagePath}
+              onClick={(e) => {
+                if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                openFullPage();
+              }}
+              className="flex items-center gap-3 rounded-xl bg-surface-1 px-4 py-3 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            >
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary" aria-hidden>
+                <MapPin className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] font-semibold text-white">Open the page for {title}</span>
+                <span className="block text-xs text-slate-400">Everything about this place, on one page you can share</span>
+              </span>
+              <ChevronRight className="size-4 shrink-0 text-slate-400" aria-hidden />
+            </a>
+          ) : null}
+
           {description ? (
             <DetailSection title="Overview" id="venue-overview-heading">
               <p className="text-[15px] leading-relaxed text-slate-300">{description}</p>
