@@ -768,6 +768,28 @@ is done.
   one existing note got `created_at + 72h` (ended), and over `/rest/v1` a guest gets 200 from
   `get_guest_notes_nearby` and 42501 from `get_my_past_notes` and `set_map_note_expiry`.
 
+- **`20261211110000_venue_note_history.sql` — ⏳ PENDING: apply before merging
+  `feat/note-place-history`.**
+  A venue keeps its recent notes. Once a note ends, if it was public, posted at a venue
+  (`venue_id`) and its author left `keep_in_history` on (the composer's default, stated
+  before posting), it stays readable — read-only — in that venue's "Earlier at" list for
+  `map_note_history_window()` (30 days). `map_note_in_place_history(expires_at, visibility,
+  venue_id, keep)` is the one test; `get_venue_note_history` (members, names the author) and
+  `get_guest_venue_note_history` (guests, names no one) list them, SECURITY DEFINER, newest
+  ending first, max 50. The `map_notes` read policy, `get_note_by_id` and
+  `get_guest_note_by_id` also allow a history note, so it opens and its replies can be read
+  under the existing comment policies; replies, likes and comment likes stay live-only.
+  Partial index `map_notes_venue_history_idx`. Return shapes unchanged.
+
+  Rehearsed on production in a rolled-back transaction (26/26 probes, with three distinct
+  real accounts): of seven notes, only the public, kept, venue note that ended 2 days ago is
+  in the guest and member lists (no author for guests; reply/like counts right); guests and
+  a stranger open it and read its replies; opted-out, Friends, dropped-pin and 40-day-old
+  notes stay closed, the author still has the opted-out one; history notes aren't on the map
+  or in the feed; replies, direct inserts and likes on it are refused; when the author takes
+  it out of history it leaves the list and strangers lose it, the replier keeps it; grants
+  as listed.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

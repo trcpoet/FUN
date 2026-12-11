@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-11 — A venue keeps its recent notes
+
+`20261211110000_venue_note_history.sql`.
+
+An ended public note posted at a venue, kept there by its author, stays in that venue's
+"Earlier at" list for 30 days, read-only: `get_venue_note_history` /
+`get_guest_venue_note_history`, and `get_note_by_id` / the read policy open it. Dropped pins,
+Friends and Private notes never join. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Authors choose how long a note stays up
 
 `20261211100000_map_note_lifetimes.sql`.

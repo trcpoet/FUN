@@ -190,8 +190,13 @@ and the people who replied keep reading it, read-only, after it ends (`get_my_pa
 new note list must filter too, and replies and likes stay live-only. Direct writes to
 `map_notes` are limited to the text columns; the end, `venue_id` and `keep_in_history` change
 only through `create_map_note`, `set_map_note_expiry` and `set_map_note_history`
-(`supabase/migrations/20261211100000_*`). `src/lib/noteLifetime.ts` mirrors the rules so an
-open map and cached feeds drop a note when it ends.
+(`supabase/migrations/20261211100000_*`). Once ended, a *public* note posted *at a venue*
+(`venue_id`, kept only within 250 m) whose author left "Keep in <venue>'s history" on stays in
+that venue's "Earlier at" list for 30 days, read-only (`map_note_in_place_history`,
+`get_venue_note_history` / `get_guest_venue_note_history`, `..._20261211110000_*`); dropped
+pins, Friends and Private notes never are. The author can also save a note as a permanent
+venue comment. `src/lib/noteLifetime.ts` mirrors the rules so an open map and cached feeds drop
+a note when it ends.
 
 ### Centralized API Rule
 **Never call `supabase` directly from components.** All data operations go through `src/lib/api.ts`. This:

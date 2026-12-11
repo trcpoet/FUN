@@ -57,6 +57,7 @@ import { VenueFactGrid } from "./venue/VenueFactGrid";
 import { VenueReviewsSection } from "./venue/VenueReviewsSection";
 import { VenueCommentsSection } from "./venue/VenueCommentsSection";
 import { VenueSuggestEdits } from "./venue/VenueSuggestEdits";
+import { VenueNoteHistory } from "./venue/VenueNoteHistory";
 import { GoogleMapsLinkButton } from "./GoogleMapsLinkButton";
 import { GameActionBar } from "./game/GameActionBar";
 import { GameStatusChip } from "./game/GameStatusChip";
@@ -1102,6 +1103,8 @@ export function VenueInfoPopup({
               ) : null}
             </div>
           )}
+          {/* Notes that have left the map but that their authors kept in this place's history. */}
+          <VenueNoteHistory key={venue.id} venueId={venue.id} venueName={title} onOpenNote={onOpenNote} />
         </div>
       ) : null}
 

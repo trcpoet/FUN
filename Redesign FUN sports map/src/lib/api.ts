@@ -276,6 +276,7 @@ export {
   fetchMyNoteInbox,
   fetchMyPastNotes,
   fetchNoteById,
+  fetchVenueNoteHistory,
   setMapNoteExpiry,
   setMapNoteHistory,
   subscribeNoteComments,
