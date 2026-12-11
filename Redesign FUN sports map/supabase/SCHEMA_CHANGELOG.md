@@ -11,6 +11,15 @@ further out) as one json document, which that cap does not apply to, in 30–60 
 index over only the venues anyone can be shown keeps the densest areas fast. Additive;
 `get_venues_in_bbox` stays for older clients. See `MIGRATION_ORDER.md`.
 
+## 2026-12-11 — A venue keeps its recent notes
+
+`20261211110000_venue_note_history.sql`.
+
+An ended public note posted at a venue, kept there by its author, stays in that venue's
+"Earlier at" list for 30 days, read-only: `get_venue_note_history` /
+`get_guest_venue_note_history`, and `get_note_by_id` / the read policy open it. Dropped pins,
+Friends and Private notes never join. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Members report venue fixes
 
 `20261211090000_venue_edit_reports.sql`.
