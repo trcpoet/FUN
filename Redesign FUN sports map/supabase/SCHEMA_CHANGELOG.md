@@ -11,6 +11,16 @@ further out) as one json document, which that cap does not apply to, in 30–60 
 index over only the venues anyone can be shown keeps the densest areas fast. Additive;
 `get_venues_in_bbox` stays for older clients. See `MIGRATION_ORDER.md`.
 
+## 2026-12-11 — Members report venue fixes
+
+`20261211090000_venue_edit_reports.sql`.
+
+Venue fixes had two guards: two members had to agree, and each could suggest 30 a day. Now
+any fix — shown or still pending — can be reported as wrong, offensive, spam or something
+else. Once its reports reach max(3, its supporters) it comes down everywhere (the venue falls
+back to the next agreed value or to OpenStreetMap's) and cannot be suggested again. Moderators
+get a queue and a reject/restore function, service role only. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Authors choose how long a note stays up
 
 `20261211100000_map_note_lifetimes.sql`.

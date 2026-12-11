@@ -38,6 +38,7 @@ const PublicProfile = lazy(() => import("./app/pages/PublicProfile.tsx"));
 const Feed = lazy(() => import("./app/pages/Feed.tsx"));
 const RecommendedGames = lazy(() => import("./app/pages/RecommendedGames.tsx"));
 const PopularVenues = lazy(() => import("./app/pages/PopularVenues.tsx"));
+const VenuePage = lazy(() => import("./app/pages/VenuePage.tsx"));
 const RedeemInvite = lazy(() => import("./app/pages/RedeemInvite.tsx"));
 const AccountSetup = lazy(() => import("./app/pages/AccountSetup.tsx"));
 const LegalPage = lazy(() => import("./app/pages/LegalPage.tsx"));
@@ -294,6 +295,8 @@ root.render(
                 </RequireMember>
               }
             />
+            {/* A venue's own page, e.g. /venues/way/287016135. Open to guests, like the map's venues. */}
+            <Route path="/venues/*" element={<VenuePage />} />
             <Route path="/g/:token" element={<RedeemInvite />} />
             {/* The shop: guests browse, fill a bag and save on the device; orders are for members. */}
             <Route path="/shop" element={<ShopHome />} />

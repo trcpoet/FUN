@@ -19,6 +19,8 @@ import { formatDistanceKm } from "../lib/eventCardFormat";
 import { EVENT_GRID, EventGridSection, EventPageShell } from "../components/cards/EventPageShell";
 import { VenuePosterCard, VenuePosterSkeleton } from "../components/cards/VenuePosterCard";
 import { TogglePill } from "../components/cards/Pill";
+import { venuePagePath } from "../../lib/venuePath";
+import { prefetchChunk } from "../../lib/staleChunk";
 
 /**
  * The page opens on every venue within 25 km — all of them, since the read stopped
@@ -285,10 +287,12 @@ export default function PopularVenues() {
     setRadiusKm((r) => Math.min(r + RADIUS_STEP_KM, MAX_RADIUS_KM));
   };
 
-  const openVenue = useCallback(
-    (id: string) => navigate(`/?focusVenueId=${encodeURIComponent(id)}`),
-    [navigate],
-  );
+  // A card opens the venue's own page — what is there, who plays, when — rather than
+  // dropping you on the map; the page has "Show on map" for that.
+  const openVenue = useCallback((id: string) => navigate(venuePagePath(id)), [navigate]);
+  useEffect(() => {
+    prefetchChunk(() => import("./VenuePage"));
+  }, []);
 
   const pickFilter = (key: string) => {
     setFilter(key);

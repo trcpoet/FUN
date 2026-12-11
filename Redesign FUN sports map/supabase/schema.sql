@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-11T05:49:59.371Z
+-- Generated: 2026-12-11T05:56:23.235Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -583,6 +583,24 @@ create table if not exists public.venue_coverage (
   import_version integer default 0 not null
 );
 
+create table if not exists public.venue_edit_rejections (
+  venue_id text not null,
+  field text not null,
+  value text not null,
+  decided_by text not null,
+  reports integer default 0 not null,
+  created_at timestamp with time zone default now() not null
+);
+
+create table if not exists public.venue_edit_reports (
+  venue_id text not null,
+  field text not null,
+  value text not null,
+  user_id uuid default auth.uid() not null,
+  reason text default 'other'::text not null,
+  created_at timestamp with time zone default now() not null
+);
+
 create table if not exists public.venue_edit_suggestions (
   id uuid default gen_random_uuid() not null,
   venue_id text not null,
@@ -746,6 +764,10 @@ alter table public.venue_comments add constraint venue_comments_pkey PRIMARY KEY
 
 alter table public.venue_coverage add constraint venue_coverage_pkey PRIMARY KEY (tile_x, tile_y);
 
+alter table public.venue_edit_rejections add constraint venue_edit_rejections_pkey PRIMARY KEY (venue_id, field, value);
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_pkey PRIMARY KEY (venue_id, field, value, user_id);
+
 alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_pkey PRIMARY KEY (id);
 
 alter table public.venue_overrides add constraint venue_overrides_pkey PRIMARY KEY (venue_id, field);
@@ -885,6 +907,16 @@ alter table public.user_follows add constraint user_follows_status_check CHECK (
 alter table public.user_push_tokens add constraint user_push_tokens_platform_check CHECK ((platform = ANY (ARRAY['ios'::text, 'android'::text, 'web'::text])));
 
 alter table public.venue_comments add constraint venue_comments_body_len CHECK ((length(body) <= 2000));
+
+alter table public.venue_edit_rejections add constraint venue_edit_rejections_decided_by_check CHECK ((decided_by = ANY (ARRAY['community'::text, 'moderator'::text])));
+
+alter table public.venue_edit_rejections add constraint venue_edit_rejections_field_check CHECK ((field = ANY (ARRAY['name'::text, 'sport'::text, 'surface'::text, 'lit'::text, 'opening_hours'::text, 'website'::text])));
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_field_check CHECK ((field = ANY (ARRAY['name'::text, 'sport'::text, 'surface'::text, 'lit'::text, 'opening_hours'::text, 'website'::text])));
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_reason_check CHECK ((reason = ANY (ARRAY['wrong'::text, 'offensive'::text, 'spam'::text, 'other'::text])));
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_value_check CHECK (((char_length(value) >= 1) AND (char_length(value) <= 200)));
 
 alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_field_check CHECK ((field = ANY (ARRAY['name'::text, 'sport'::text, 'surface'::text, 'lit'::text, 'opening_hours'::text, 'website'::text])));
 
@@ -1065,6 +1097,12 @@ alter table public.venue_comment_likes add constraint venue_comment_likes_user_i
 alter table public.venue_comments add constraint venue_comments_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.venue_comments add constraint venue_comments_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
+
+alter table public.venue_edit_rejections add constraint venue_edit_rejections_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+alter table public.venue_edit_reports add constraint venue_edit_reports_venue_id_fkey FOREIGN KEY (venue_id) REFERENCES osm_sports_venues(id) ON DELETE CASCADE;
 
 alter table public.venue_edit_suggestions add constraint venue_edit_suggestions_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
@@ -1258,6 +1296,8 @@ CREATE INDEX IF NOT EXISTS venue_comments_venue_created_idx ON public.venue_comm
 
 CREATE INDEX IF NOT EXISTS venue_coverage_tile_idx ON public.venue_coverage USING btree (tile_x, tile_y, warmed_at);
 
+CREATE INDEX IF NOT EXISTS venue_edit_reports_user_created_idx ON public.venue_edit_reports USING btree (user_id, created_at DESC);
+
 CREATE INDEX IF NOT EXISTS venue_edit_suggestions_user_created_idx ON public.venue_edit_suggestions USING btree (user_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS venue_edit_suggestions_venue_field_idx ON public.venue_edit_suggestions USING btree (venue_id, field);
@@ -1336,6 +1376,55 @@ create or replace view public.shop_product_cards with (security_invoker=true) as
            FROM shop_colorways cw
           WHERE cw.product_id = p.id) sw ON true
   WHERE p.is_published AND agg.price_cents IS NOT NULL;
+
+create or replace view public.venue_edit_moderation_queue with (security_invoker=true) as
+ WITH sug AS (
+         SELECT venue_edit_suggestions.venue_id,
+            venue_edit_suggestions.field,
+            venue_edit_suggestions.value,
+            count(*)::integer AS supporters,
+            max(venue_edit_suggestions.created_at) AS last_suggested
+           FROM venue_edit_suggestions
+          GROUP BY venue_edit_suggestions.venue_id, venue_edit_suggestions.field, venue_edit_suggestions.value
+        ), rep AS (
+         SELECT venue_edit_reports.venue_id,
+            venue_edit_reports.field,
+            venue_edit_reports.value,
+            count(*)::integer AS reports,
+            array_agg(DISTINCT venue_edit_reports.reason ORDER BY venue_edit_reports.reason) AS reasons,
+            max(venue_edit_reports.created_at) AS last_reported
+           FROM venue_edit_reports
+          GROUP BY venue_edit_reports.venue_id, venue_edit_reports.field, venue_edit_reports.value
+        ), keys AS (
+         SELECT rep.venue_id,
+            rep.field,
+            rep.value
+           FROM rep
+        UNION
+         SELECT venue_edit_rejections.venue_id,
+            venue_edit_rejections.field,
+            venue_edit_rejections.value
+           FROM venue_edit_rejections
+        )
+ SELECT k.venue_id,
+    v.name AS osm_name,
+    k.field,
+    k.value,
+    COALESCE(s.supporters, 0) AS supporters,
+    COALESCE(r.reports, 0) AS reports,
+    r.reasons,
+    (EXISTS ( SELECT 1
+           FROM venue_overrides o
+          WHERE o.venue_id = k.venue_id AND o.field = k.field AND o.value = k.value)) AS shown,
+    j.decided_by AS rejected_by,
+    j.created_at AS rejected_at,
+    GREATEST(s.last_suggested, r.last_reported, j.created_at) AS last_activity
+   FROM keys k
+     LEFT JOIN sug s ON s.venue_id = k.venue_id AND s.field = k.field AND s.value = k.value
+     LEFT JOIN rep r ON r.venue_id = k.venue_id AND r.field = k.field AND r.value = k.value
+     LEFT JOIN venue_edit_rejections j ON j.venue_id = k.venue_id AND j.field = k.field AND j.value = k.value
+     LEFT JOIN osm_sports_venues v ON v.id = k.venue_id
+  ORDER BY (GREATEST(s.last_suggested, r.last_reported, j.created_at)) DESC NULLS LAST;
 
 -- ======================================================================
 -- Functions
@@ -4606,6 +4695,10 @@ AS $function$
          ) as shown
     from public.venue_edit_suggestions s
    where s.venue_id = p_venue_id
+     and not exists (
+       select 1 from public.venue_edit_rejections r
+        where r.venue_id = s.venue_id and r.field = s.field and r.value = s.value
+     )
    group by s.venue_id, s.field, s.value
    order by s.field, count(*) desc, max(s.created_at) desc;
 $function$;
@@ -5103,6 +5196,36 @@ begin
 end;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.moderate_venue_edit(p_venue_id text, p_field text, p_value text, p_action text)
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if p_action = 'reject' then
+    insert into public.venue_edit_rejections (venue_id, field, value, decided_by, reports)
+    values (
+      p_venue_id, p_field, p_value, 'moderator',
+      (select count(*)::int from public.venue_edit_reports
+        where venue_id = p_venue_id and field = p_field and value = p_value)
+    )
+    on conflict (venue_id, field, value) do update
+      set decided_by = 'moderator', created_at = now();
+  elsif p_action = 'restore' then
+    delete from public.venue_edit_rejections
+     where venue_id = p_venue_id and field = p_field and value = p_value;
+    -- A clean slate: the old reports must not take it straight back down.
+    delete from public.venue_edit_reports
+     where venue_id = p_venue_id and field = p_field and value = p_value;
+  else
+    raise exception 'invalid_action' using errcode = '22023', hint = 'Use reject or restore';
+  end if;
+  perform public.venue_overrides_recompute(p_venue_id, p_field);
+  return case p_action when 'reject' then 'rejected' else 'restored' end;
+end
+$function$;
+
 CREATE OR REPLACE FUNCTION public.normalize_venue_edit_value(p_field text, p_value text)
  RETURNS text
  LANGUAGE plpgsql
@@ -5260,6 +5383,62 @@ begin
      set confirmed_result = (p_outcome = 'played')
    where game_id = p_game_id and user_id = v_uid;
 end $function$;
+
+CREATE OR REPLACE FUNCTION public.report_venue_edit(p_venue_id text, p_field text, p_value text, p_reason text DEFAULT 'other'::text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := auth.uid();
+  v_value text;
+  v_reason text := lower(coalesce(nullif(trim(coalesce(p_reason, '')), ''), 'other'));
+  v_recent int;
+begin
+  if v_uid is null then
+    raise exception 'not_signed_in' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.osm_sports_venues where id = p_venue_id) then
+    raise exception 'venue_not_found' using errcode = 'P0002';
+  end if;
+  if v_reason not in ('wrong', 'offensive', 'spam', 'other') then
+    v_reason := 'other';
+  end if;
+
+  v_value := public.normalize_venue_edit_value(p_field, p_value);
+
+  -- Your own suggestion: take your support back rather than report yourself.
+  if exists (
+    select 1 from public.venue_edit_suggestions
+     where venue_id = p_venue_id and field = p_field and value = v_value and user_id = v_uid
+  ) then
+    delete from public.venue_edit_suggestions
+     where venue_id = p_venue_id and field = p_field and value = v_value and user_id = v_uid;
+    return;
+  end if;
+
+  -- Only something a member suggested can be reported: no pre-emptive blocking of values.
+  if not exists (
+    select 1 from public.venue_edit_suggestions
+     where venue_id = p_venue_id and field = p_field and value = v_value
+  ) then
+    raise exception 'nothing_to_report' using errcode = 'P0002';
+  end if;
+
+  select count(*) into v_recent
+    from public.venue_edit_reports
+   where user_id = v_uid and created_at > now() - interval '1 day';
+  if v_recent >= 30 then
+    raise exception 'too_many_reports' using errcode = '54000', hint = 'That is 30 reports today — try again tomorrow';
+  end if;
+
+  -- Idempotent: reporting the same value twice is a no-op, so the threshold cannot be farmed.
+  insert into public.venue_edit_reports (venue_id, field, value, user_id, reason)
+  values (p_venue_id, p_field, v_value, v_uid, v_reason)
+  on conflict (venue_id, field, value, user_id) do nothing;
+end
+$function$;
 
 CREATE OR REPLACE FUNCTION public.report_venue_photo(p_photo_id uuid, p_reason text DEFAULT 'other'::text)
  RETURNS void
@@ -6103,6 +6282,13 @@ begin
 
   v_value := public.normalize_venue_edit_value(p_field, p_value);
 
+  if exists (
+    select 1 from public.venue_edit_rejections
+     where venue_id = p_venue_id and field = p_field and value = v_value
+  ) then
+    raise exception 'value_rejected' using errcode = '22023', hint = 'Players flagged that value — suggest a different one';
+  end if;
+
   select count(*) into v_recent
     from public.venue_edit_suggestions
    where user_id = v_uid and created_at > now() - interval '1 day';
@@ -6408,6 +6594,33 @@ begin
   );
   return NEW;
 end $function$;
+
+CREATE OR REPLACE FUNCTION public.trg_venue_edit_report_applied()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_reports int;
+  v_supporters int;
+begin
+  select count(*)::int into v_reports
+    from public.venue_edit_reports
+   where venue_id = new.venue_id and field = new.field and value = new.value;
+  select count(*)::int into v_supporters
+    from public.venue_edit_suggestions
+   where venue_id = new.venue_id and field = new.field and value = new.value;
+
+  if v_reports >= greatest(3, v_supporters) then
+    insert into public.venue_edit_rejections (venue_id, field, value, decided_by, reports)
+    values (new.venue_id, new.field, new.value, 'community', v_reports)
+    on conflict (venue_id, field, value) do nothing;
+    perform public.venue_overrides_recompute(new.venue_id, new.field);
+  end if;
+  return null;
+end
+$function$;
 
 CREATE OR REPLACE FUNCTION public.trg_venue_edit_suggestions_recompute()
  RETURNS trigger
@@ -6759,6 +6972,10 @@ begin
     into v_value, v_supporters
     from public.venue_edit_suggestions s
    where s.venue_id = p_venue_id and s.field = p_field
+     and not exists (
+       select 1 from public.venue_edit_rejections r
+        where r.venue_id = s.venue_id and r.field = s.field and r.value = s.value
+     )
    group by s.value
    order by count(*) desc, max(s.created_at) desc
    limit 1;
@@ -6871,6 +7088,8 @@ CREATE TRIGGER map_notes_notify_nearby_insert AFTER INSERT ON public.map_notes F
 CREATE TRIGGER spatial_ref_sys_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.spatial_ref_sys FOR EACH STATEMENT EXECUTE FUNCTION spatial_ref_sys_read_only();
 
 CREATE TRIGGER user_follows_notify_followed AFTER INSERT ON public.user_follows FOR EACH ROW EXECUTE FUNCTION trg_notify_on_follow();
+
+CREATE TRIGGER venue_edit_report_applied AFTER INSERT ON public.venue_edit_reports FOR EACH ROW EXECUTE FUNCTION trg_venue_edit_report_applied();
 
 CREATE TRIGGER venue_edit_suggestions_recompute AFTER INSERT OR DELETE OR UPDATE ON public.venue_edit_suggestions FOR EACH ROW EXECUTE FUNCTION trg_venue_edit_suggestions_recompute();
 
@@ -6991,6 +7210,10 @@ alter table public.venue_comment_likes enable row level security;
 alter table public.venue_comments enable row level security;
 
 alter table public.venue_coverage enable row level security;
+
+alter table public.venue_edit_rejections enable row level security;
+
+alter table public.venue_edit_reports enable row level security;
 
 alter table public.venue_edit_suggestions enable row level security;
 
@@ -7316,6 +7539,8 @@ create policy "venue_comments: insert own" on public.venue_comments as PERMISSIV
 create policy "venue_comments: read all" on public.venue_comments as PERMISSIVE for SELECT to authenticated using (true);
 
 create policy venue_coverage_public_read on public.venue_coverage as PERMISSIVE for SELECT to anon, authenticated using (true);
+
+create policy "venue_edit_reports: read own" on public.venue_edit_reports as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
 
 create policy "venue_edit_suggestions: read own" on public.venue_edit_suggestions as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
 
@@ -7824,6 +8049,20 @@ grant delete, insert, maintain, references, select, trigger, truncate, update on
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_coverage to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_coverage to service_role;
+
+revoke all on table public.venue_edit_moderation_queue from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_edit_moderation_queue to service_role;
+
+revoke all on table public.venue_edit_rejections from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_edit_rejections to service_role;
+
+revoke all on table public.venue_edit_reports from public, anon, authenticated, service_role;
+
+grant select on table public.venue_edit_reports to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.venue_edit_reports to service_role;
 
 revoke all on table public.venue_edit_suggestions from public, anon, authenticated, service_role;
 
@@ -8599,6 +8838,10 @@ grant execute on function public.mark_thread_read(p_kind text, p_thread_id uuid,
 
 grant execute on function public.mark_thread_read(p_kind text, p_thread_id uuid, p_at timestamp with time zone) to service_role;
 
+revoke all on function public.moderate_venue_edit(p_venue_id text, p_field text, p_value text, p_action text) from public, anon, authenticated, service_role;
+
+grant execute on function public.moderate_venue_edit(p_venue_id text, p_field text, p_value text, p_action text) to service_role;
+
 revoke all on function public.normalize_venue_edit_value(p_field text, p_value text) from public, anon, authenticated, service_role;
 
 grant execute on function public.normalize_venue_edit_value(p_field text, p_value text) to authenticated;
@@ -8624,6 +8867,12 @@ revoke all on function public.report_game_outcome(p_game_id uuid, p_outcome text
 grant execute on function public.report_game_outcome(p_game_id uuid, p_outcome text) to authenticated;
 
 grant execute on function public.report_game_outcome(p_game_id uuid, p_outcome text) to service_role;
+
+revoke all on function public.report_venue_edit(p_venue_id text, p_field text, p_value text, p_reason text) from public, anon, authenticated, service_role;
+
+grant execute on function public.report_venue_edit(p_venue_id text, p_field text, p_value text, p_reason text) to authenticated;
+
+grant execute on function public.report_venue_edit(p_venue_id text, p_field text, p_value text, p_reason text) to service_role;
 
 revoke all on function public.report_venue_photo(p_photo_id uuid, p_reason text) from public, anon, authenticated, service_role;
 
@@ -8798,6 +9047,10 @@ grant execute on function public.trg_notify_note_thread_participants() to servic
 revoke all on function public.trg_notify_on_follow() from public, anon, authenticated, service_role;
 
 grant execute on function public.trg_notify_on_follow() to service_role;
+
+revoke all on function public.trg_venue_edit_report_applied() from public, anon, authenticated, service_role;
+
+grant execute on function public.trg_venue_edit_report_applied() to service_role;
 
 revoke all on function public.trg_venue_edit_suggestions_recompute() from public, anon, authenticated, service_role;
 

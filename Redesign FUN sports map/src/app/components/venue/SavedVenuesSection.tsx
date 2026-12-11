@@ -4,14 +4,15 @@ import { Bookmark, ChevronRight, Loader2 } from "lucide-react";
 import { fetchMySavedVenues, type SavedVenueRow } from "../../../lib/api";
 import { sportEmojiFor } from "../../../lib/sportDisplay";
 import { cn } from "../ui/utils";
+import { venuePagePath } from "../../../lib/venuePath";
 
 /**
  * The venues you saved.
  *
  * Offering Save without somewhere for saves to land is worse than not offering
- * it — the bookmark fills, and then the thing is gone. Each row deep-links back
- * to the map via `?focusVenueId=`, which is the same path the feed's venue tiles
- * already use, so there is one way into a venue card rather than two.
+ * it — the bookmark fills, and then the thing is gone. Each row opens the venue's
+ * own page (`/venues/…`), the same place a Popular Venues card leads, and the
+ * page's "Show on map" goes on to the map.
  */
 export type SavedVenuesSectionProps = {
   /** Null while signed out; the section renders nothing. */
@@ -61,9 +62,7 @@ export function SavedVenuesSection({ currentUserId, className }: SavedVenuesSect
             <li key={row.venue_id}>
               <button
                 type="button"
-                onClick={() =>
-                  navigate(`/?focusVenueId=${encodeURIComponent(row.venue_id)}`)
-                }
+                onClick={() => navigate(venuePagePath(row.venue_id))}
                 className="flex w-full items-center gap-3 rounded-2xl bg-white/[0.03] px-3 py-2.5 text-left transition-colors hover:bg-white/[0.06] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
               >
                 <span className="text-lg leading-none" aria-hidden>
