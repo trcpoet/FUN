@@ -98,3 +98,38 @@ export function pendingFor(suggestions: VenueSuggestion[], field: VenueEditField
     .filter((s) => s.field === field && !s.shown)
     .sort((a, b) => b.supporters - a.supporters);
 }
+
+/** Why a member reports a fix — `report_venue_edit`'s reasons, in the order offered. */
+export type VenueEditReportReason = "wrong" | "offensive" | "spam" | "other";
+
+export const VENUE_EDIT_REPORT_REASONS: { reason: VenueEditReportReason; label: string }[] = [
+  { reason: "wrong", label: "It's wrong" },
+  { reason: "offensive", label: "Offensive" },
+  { reason: "spam", label: "Spam" },
+  { reason: "other", label: "Something else" },
+];
+
+/** One key per reported value, for "have I reported this?" lookups. */
+export function venueEditKey(field: string, value: string): string {
+  return `${field}\u0000${value}`;
+}
+
+/**
+ * Words for what the venue-edit functions refuse (see 20261211090000_venue_edit_reports.sql
+ * and 20261210110000). A refusal with a hint (`invalid_value`) reads as the hint.
+ */
+const VENUE_EDIT_ERRORS: Record<string, string> = {
+  not_signed_in: "Sign in first.",
+  venue_not_found: "This venue isn't in our map data any more.",
+  too_many_suggestions: "That's 30 suggestions today — try again tomorrow.",
+  too_many_reports: "That's 30 reports today — try again tomorrow.",
+  invalid_field: "That can't be changed here.",
+  value_rejected: "Players flagged that value — suggest a different one.",
+  nothing_to_report: "Nobody suggested that, so there's nothing to report.",
+};
+
+export function venueEditErrorMessage(error: { message?: string; hint?: string | null }): string {
+  const code = error.message ?? "";
+  if (code === "invalid_value") return error.hint ? `${error.hint}.` : "That value isn't valid.";
+  return VENUE_EDIT_ERRORS[code] ?? (code || "Something went wrong.");
+}
