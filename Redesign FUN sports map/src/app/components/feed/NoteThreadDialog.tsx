@@ -27,8 +27,15 @@ import { MessageList } from "../chat/MessageList";
 import { noteCommentToChat } from "../chat/messageTypes";
 import { NoteCommentLikeButton } from "./NoteCommentLikeButton";
 import { useSharedNow } from "../../../hooks/useSharedNow";
-import { canExtendNote, isNoteExpired, noteEndsAtMs, noteLatestEndMs, noteTimeLeftLabel } from "../../../lib/noteLifetime";
-import { setMapNoteExpiry } from "../../../lib/api";
+import {
+  NOTE_HISTORY_DAYS,
+  canExtendNote,
+  isNoteExpired,
+  noteEndsAtMs,
+  noteLatestEndMs,
+  noteTimeLeftLabel,
+} from "../../../lib/noteLifetime";
+import { addVenueComment, setMapNoteExpiry, setMapNoteHistory } from "../../../lib/api";
 
 /** `add_note_comment` slices the body at this length server-side (see api.ts). */
 const COMMENT_MAX = 2000;
@@ -89,6 +96,12 @@ export function NoteThreadDialog({
    */
   const [changedAtMs, setChangedAtMs] = useState(0);
   const [expiryBusy, setExpiryBusy] = useState(false);
+  /** The author's history choice as set here, ahead of the caller's copy. */
+  const [keepOverride, setKeepOverride] = useState<{ id: string; keep: boolean } | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  /** The note saved as a permanent venue comment in this session. */
+  const [savedToVenue, setSavedToVenue] = useState<string | null>(null);
+  const [saveBusy, setSaveBusy] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const isOwner = Boolean(currentUserId && note.created_by && currentUserId === note.created_by);
@@ -175,6 +188,43 @@ export function NoteThreadDialog({
     setChangedAtMs(hoursFromNow <= 0 ? Math.max(Date.now(), Date.parse(expiresAt) + 1) : Date.now());
     onExpiryChanged?.(expiresAt);
   };
+  // A public note posted at a venue can stay in that venue's recent history, and its author
+  // can make it a permanent venue comment (like keeping a story as a highlight).
+  const venueName = note.place_name?.trim() || "this venue";
+  const atVenue = Boolean(isOwner && note.venue_id);
+  const keepInHistory = keepOverride?.id === note.id ? keepOverride.keep : note.keep_in_history !== false;
+  const canChooseHistory = atVenue && note.visibility === "public";
+
+  const toggleHistory = async () => {
+    if (!canChooseHistory || historyBusy) return;
+    setHistoryBusy(true);
+    setError(null);
+    const next = !keepInHistory;
+    const { error: err } = await setMapNoteHistory(note.id, next);
+    setHistoryBusy(false);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    setKeepOverride({ id: note.id, keep: next });
+  };
+
+  const saveToVenue = async () => {
+    if (!atVenue || !note.venue_id || saveBusy || savedToVenue === note.id) return;
+    setSaveBusy(true);
+    setError(null);
+    const { error: err } = await addVenueComment({
+      venue: { id: note.venue_id, name: note.place_name ?? undefined, center: { lat: note.lat, lng: note.lng } },
+      body: note.body,
+    });
+    setSaveBusy(false);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    setSavedToVenue(note.id);
+  };
+
   /** Hours from now to the latest it may stay up (3 days after posting). */
   const hoursToLatest = latestEndMs != null ? Math.max(0, (latestEndMs - Date.now()) / 3_600_000) : 0;
   const visibilityLabel = noteVisibilityLabel(note.visibility);
@@ -338,6 +388,31 @@ export function NoteThreadDialog({
                   ) : null}
                 </div>
               ) : null}
+              {atVenue ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <button
+                    type="button"
+                    onClick={() => void saveToVenue()}
+                    disabled={saveBusy || savedToVenue === note.id}
+                    className="min-h-6 text-[11px] font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:text-slate-300 disabled:no-underline"
+                  >
+                    {savedToVenue === note.id ? `Saved to ${venueName}'s comments` : `Save to ${venueName}`}
+                  </button>
+                  {canChooseHistory ? (
+                    <button
+                      type="button"
+                      onClick={() => void toggleHistory()}
+                      disabled={historyBusy}
+                      aria-pressed={keepInHistory}
+                      className="min-h-6 text-[11px] font-semibold text-slate-300 underline-offset-2 hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-50"
+                    >
+                      {keepInHistory
+                        ? `In ${venueName}'s history for ${NOTE_HISTORY_DAYS} days after it ends · Remove`
+                        : `Not kept in ${venueName}'s history · Keep it`}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
@@ -459,7 +534,13 @@ export function NoteThreadDialog({
               {error}
             </p>
           ) : null}
-          {isGuest ? (
+          {expired ? (
+            <p className="flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-center text-sm text-slate-300">
+              {endedAtMs != null
+                ? `This note ended ${formatDistanceToNow(new Date(endedAtMs), { addSuffix: true })}. It's read-only now.`
+                : "This note has ended. It's read-only now."}
+            </p>
+          ) : isGuest ? (
             <button
               type="button"
               onClick={onRequestSignIn}
@@ -467,12 +548,6 @@ export function NoteThreadDialog({
             >
               Create an account to reply
             </button>
-          ) : expired ? (
-            <p className="flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-center text-sm text-slate-300">
-              {endedAtMs != null
-                ? `This note ended ${formatDistanceToNow(new Date(endedAtMs), { addSuffix: true })}. It's read-only now.`
-                : "This note has ended. It's read-only now."}
-            </p>
           ) : (
           <div className="flex items-end gap-2">
             <textarea

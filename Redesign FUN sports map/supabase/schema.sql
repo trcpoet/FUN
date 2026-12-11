@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-11T05:56:23.235Z
+-- Generated: 2026-12-11T06:23:23.115Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -1215,6 +1215,8 @@ CREATE INDEX IF NOT EXISTS map_notes_created_by_idx ON public.map_notes USING bt
 CREATE INDEX IF NOT EXISTS map_notes_expires_at_idx ON public.map_notes USING btree (expires_at);
 
 CREATE INDEX IF NOT EXISTS map_notes_lat_lng_idx ON public.map_notes USING btree (lat, lng);
+
+CREATE INDEX IF NOT EXISTS map_notes_venue_history_idx ON public.map_notes USING btree (venue_id, expires_at DESC) WHERE ((venue_id IS NOT NULL) AND (visibility = 'public'::text));
 
 CREATE INDEX IF NOT EXISTS map_notes_visibility_idx ON public.map_notes USING btree (visibility);
 
@@ -2939,7 +2941,7 @@ AS $function$
     n.keep_in_history
   from public.get_note_by_id(p_note_id, p_lat, p_lng) n
   where n.visibility = 'public'
-    and n.expires_at > now();
+    and (n.expires_at > now() or public.map_note_in_place_history(n.expires_at, n.visibility, n.venue_id, n.keep_in_history));
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_guest_notes_nearby(p_lat double precision, p_lng double precision, p_radius_km double precision DEFAULT 10, p_limit integer DEFAULT 50)
@@ -2995,6 +2997,25 @@ AS $function$
     c.body, c.like_count,
     false as liked_by_me
   from public.get_venue_comments_with_likes(p_venue_id, p_limit, p_offset) c;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_guest_venue_note_history(p_venue_id text, p_limit integer DEFAULT 20)
+ RETURNS TABLE(id uuid, created_at timestamp with time zone, expires_at timestamp with time zone, created_by uuid, lat double precision, lng double precision, body text, visibility text, place_name text, venue_id text, keep_in_history boolean, comment_count integer, like_count integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select n.id, n.created_at, n.expires_at,
+         null::uuid as created_by,
+         n.lat, n.lng, n.body, n.visibility, n.place_name, n.venue_id, n.keep_in_history,
+         (select count(*)::int from public.map_note_comments c where c.note_id = n.id) as comment_count,
+         (select count(*)::int from public.map_note_likes l where l.note_id = n.id) as like_count
+    from public.map_notes n
+   where n.venue_id = p_venue_id
+     and n.visibility = 'public'
+     and public.map_note_in_place_history(n.expires_at, n.visibility, n.venue_id, n.keep_in_history)
+   order by n.expires_at desc
+   limit greatest(1, least(coalesce(p_limit, 20), 50));
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_guest_venue_photos(p_venue_id text, p_limit integer DEFAULT 12)
@@ -3634,10 +3655,12 @@ AS $function$
     n.keep_in_history
   from public.map_notes n
   where n.id = p_note_id
-    -- Live, or ended and yours or replied to (read-only). For a guest — get_guest_note_by_id
-    -- calls this as its owner — auth.uid() is null, so live only.
+    -- Live; or ended and in its venue's recent history; or ended and yours or replied to.
+    -- The last two are read-only. For a guest (get_guest_note_by_id calls this as its owner)
+    -- auth.uid() is null, so live or in history only.
     and (
       n.expires_at > now()
+      or public.map_note_in_place_history(n.expires_at, n.visibility, n.venue_id, n.keep_in_history)
       or ((select auth.uid()) is not null
           and (n.created_by = (select auth.uid()) or public.map_note_has_replied(n.id, (select auth.uid()))))
     );
@@ -4641,6 +4664,25 @@ AS $function$
   offset greatest(0, coalesce(p_offset, 0));
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_venue_note_history(p_venue_id text, p_limit integer DEFAULT 20)
+ RETURNS TABLE(id uuid, created_at timestamp with time zone, expires_at timestamp with time zone, created_by uuid, lat double precision, lng double precision, body text, visibility text, place_name text, venue_id text, keep_in_history boolean, comment_count integer, like_count integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select n.id, n.created_at, n.expires_at,
+         n.created_by as created_by,
+         n.lat, n.lng, n.body, n.visibility, n.place_name, n.venue_id, n.keep_in_history,
+         (select count(*)::int from public.map_note_comments c where c.note_id = n.id) as comment_count,
+         (select count(*)::int from public.map_note_likes l where l.note_id = n.id) as like_count
+    from public.map_notes n
+   where n.venue_id = p_venue_id
+     and n.visibility = 'public'
+     and public.map_note_in_place_history(n.expires_at, n.visibility, n.venue_id, n.keep_in_history)
+   order by n.expires_at desc
+   limit greatest(1, least(coalesce(p_limit, 20), 50));
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_venue_photos(p_venue_id text, p_limit integer DEFAULT 30)
  RETURNS TABLE(id uuid, created_at timestamp with time zone, venue_id text, user_id uuid, storage_path text, caption text, status text)
  LANGUAGE sql
@@ -5101,6 +5143,26 @@ CREATE OR REPLACE FUNCTION public.map_note_has_replied(p_note_id uuid, p_uid uui
 AS $function$
   select p_uid is not null
      and exists (select 1 from public.map_note_comments c where c.note_id = p_note_id and c.user_id = p_uid)
+$function$;
+
+CREATE OR REPLACE FUNCTION public.map_note_history_window()
+ RETURNS interval
+ LANGUAGE sql
+ IMMUTABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$ select interval '30 days' $function$;
+
+CREATE OR REPLACE FUNCTION public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE PARALLEL SAFE
+ SET search_path TO ''
+AS $function$
+  select p_visibility = 'public'
+     and p_venue_id is not null
+     and coalesce(p_keep, false)
+     and p_expires_at <= now()
+     and p_expires_at > now() - public.map_note_history_window()
 $function$;
 
 CREATE OR REPLACE FUNCTION public.map_note_lifetime()
@@ -7420,7 +7482,7 @@ create policy "map_notes: read visible" on public.map_notes as PERMISSIVE for SE
    FROM user_follows
   WHERE ((user_follows.follower_id = ( SELECT auth.uid() AS uid)) AND (user_follows.followed_id = map_notes.created_by)))) OR (EXISTS ( SELECT 1
    FROM user_follows
-  WHERE ((user_follows.follower_id = map_notes.created_by) AND (user_follows.followed_id = ( SELECT auth.uid() AS uid))))))))) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND (created_by = ( SELECT auth.uid() AS uid))) OR map_note_has_replied(id, ( SELECT auth.uid() AS uid))));
+  WHERE ((user_follows.follower_id = map_notes.created_by) AND (user_follows.followed_id = ( SELECT auth.uid() AS uid))))))))) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND (created_by = ( SELECT auth.uid() AS uid))) OR map_note_has_replied(id, ( SELECT auth.uid() AS uid)) OR map_note_in_place_history(expires_at, visibility, venue_id, keep_in_history)));
 
 create policy "map_notes: update own" on public.map_notes as PERMISSIVE for UPDATE to authenticated using ((( SELECT auth.uid() AS uid) = created_by)) with check ((( SELECT auth.uid() AS uid) = created_by));
 
@@ -7631,6 +7693,10 @@ comment on function public.get_unified_feed(p_lat double precision, p_lng double
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded, name and sport preferring a value members agreed on (venue_overrides). Projection is deliberately the nine columns the map draws with — do not widen it.';
 
 comment on function public.map_note_has_replied(p_note_id uuid, p_uid uuid) is 'Whether p_uid has replied to the note. SECURITY DEFINER so the map_notes read policy can ask without recursing into map_note_comments'' own policy.';
+
+comment on function public.map_note_history_window() is 'How long an ended public note posted at a venue stays in that venue''s recent history. Mirrored in src/lib/noteLifetime.ts (NOTE_HISTORY_DAYS).';
+
+comment on function public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean) is 'Whether an ended note is in its venue''s recent history: public, posted at a venue, kept there by its author, ended within map_note_history_window().';
 
 comment on function public.map_note_lifetime() is 'The longest a map note can stay up after it is posted (its author picks up to this). Mirrored in src/lib/noteLifetime.ts.';
 
@@ -8446,6 +8512,14 @@ grant execute on function public.get_guest_venue_comments(p_venue_id text, p_lim
 
 grant execute on function public.get_guest_venue_comments(p_venue_id text, p_limit integer, p_offset integer) to service_role;
 
+revoke all on function public.get_guest_venue_note_history(p_venue_id text, p_limit integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_guest_venue_note_history(p_venue_id text, p_limit integer) to anon;
+
+grant execute on function public.get_guest_venue_note_history(p_venue_id text, p_limit integer) to authenticated;
+
+grant execute on function public.get_guest_venue_note_history(p_venue_id text, p_limit integer) to service_role;
+
 revoke all on function public.get_guest_venue_photos(p_venue_id text, p_limit integer) from public, anon, authenticated, service_role;
 
 grant execute on function public.get_guest_venue_photos(p_venue_id text, p_limit integer) to anon;
@@ -8712,6 +8786,12 @@ grant execute on function public.get_venue_comments_with_likes(p_venue_id text, 
 
 grant execute on function public.get_venue_comments_with_likes(p_venue_id text, p_limit integer, p_offset integer) to service_role;
 
+revoke all on function public.get_venue_note_history(p_venue_id text, p_limit integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_venue_note_history(p_venue_id text, p_limit integer) to authenticated;
+
+grant execute on function public.get_venue_note_history(p_venue_id text, p_limit integer) to service_role;
+
 revoke all on function public.get_venue_photos(p_venue_id text, p_limit integer) from public, anon, authenticated, service_role;
 
 grant execute on function public.get_venue_photos(p_venue_id text, p_limit integer) to authenticated;
@@ -8813,6 +8893,22 @@ revoke all on function public.map_note_has_replied(p_note_id uuid, p_uid uuid) f
 grant execute on function public.map_note_has_replied(p_note_id uuid, p_uid uuid) to authenticated;
 
 grant execute on function public.map_note_has_replied(p_note_id uuid, p_uid uuid) to service_role;
+
+revoke all on function public.map_note_history_window() from public, anon, authenticated, service_role;
+
+grant execute on function public.map_note_history_window() to anon;
+
+grant execute on function public.map_note_history_window() to authenticated;
+
+grant execute on function public.map_note_history_window() to service_role;
+
+revoke all on function public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean) from public, anon, authenticated, service_role;
+
+grant execute on function public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean) to anon;
+
+grant execute on function public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean) to authenticated;
+
+grant execute on function public.map_note_in_place_history(p_expires_at timestamp with time zone, p_visibility text, p_venue_id text, p_keep boolean) to service_role;
 
 revoke all on function public.map_note_lifetime() from public, anon, authenticated, service_role;
 

@@ -136,6 +136,24 @@ export async function setMapNoteExpiry(
   return { expiresAt: typeof data === "string" ? data : null, error: null };
 }
 
+/**
+ * A venue's recent history: public notes posted there that have ended in the last 30 days,
+ * newest ending first, read-only. Guests get the same notes without an author
+ * (`get_guest_venue_note_history`). Empty, not an error, before
+ * `20261211110000_venue_note_history.sql` is applied.
+ */
+export async function fetchVenueNoteHistory(
+  venueId: string,
+  limit = 20,
+): Promise<{ data: MapNoteRow[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const fn = await pickReadRpc("get_venue_note_history", "get_guest_venue_note_history");
+  const { data, error } = await supabase.rpc(fn, { p_venue_id: venueId, p_limit: limit });
+  if (error) return inboxRpcMissing(error) ? { data: [], error: null } : { data: [], error: new Error(error.message) };
+  const rows = ((data as MapNoteRow[] | null) ?? []).map((r) => ({ ...r, liked_by_me: false }));
+  return { data: rows, error: null };
+}
+
 /** The author keeps a public note at a venue out of (or back in) that venue's recent history. */
 export async function setMapNoteHistory(noteId: string, keep: boolean): Promise<{ error: Error | null }> {
   if (!supabase) return { error: new Error("Supabase not configured") };
