@@ -1,18 +1,18 @@
 import { supabase } from "./supabase";
-import type { VenueEditField, VenueOverrideRow, VenueSuggestion } from "./venueEditFields";
+import {
+  venueEditErrorMessage,
+  venueEditKey,
+  type VenueEditField,
+  type VenueEditReportReason,
+  type VenueOverrideRow,
+  type VenueSuggestion,
+} from "./venueEditFields";
 
 /**
  * Members suggesting venue fixes — the reads and writes. See
- * 20261210110000_venue_edit_suggestions.sql for the rules the server enforces.
+ * 20261210110000_venue_edit_suggestions.sql and 20261211090000_venue_edit_reports.sql
+ * for the rules the server enforces.
  */
-
-/** Words for what `suggest_venue_edit` refuses. Its hints carry the specifics. */
-const SUGGEST_ERRORS: Record<string, string> = {
-  not_signed_in: "Sign in to suggest a fix.",
-  venue_not_found: "This venue isn't in our map data any more.",
-  too_many_suggestions: "That's 30 suggestions today — try again tomorrow.",
-  invalid_field: "That can't be changed here.",
-};
 
 /**
  * What members agreed on for a venue. Public — no user ids — so guests get the
@@ -49,9 +49,7 @@ export async function suggestVenueEdit(params: {
     p_field: params.field,
     p_value: params.value,
   });
-  if (!error) return { error: null };
-  if (error.message === "invalid_value") return { error: new Error(error.hint ? `${error.hint}.` : "That value isn't valid.") };
-  return { error: new Error(SUGGEST_ERRORS[error.message] ?? error.message) };
+  return { error: error ? new Error(venueEditErrorMessage(error)) : null };
 }
 
 export async function withdrawVenueEdit(params: { venueId: string; field: VenueEditField }): Promise<{ error: Error | null }> {
@@ -61,4 +59,39 @@ export async function withdrawVenueEdit(params: { venueId: string; field: VenueE
     p_field: params.field,
   });
   return { error: error ? new Error(error.message) : null };
+}
+
+/**
+ * Report a suggested value — shown or pending. Enough reports take it down
+ * (max(3, its supporters)); reporting your own suggestion withdraws it instead.
+ */
+export async function reportVenueEdit(params: {
+  venueId: string;
+  field: VenueEditField;
+  value: string;
+  reason: VenueEditReportReason;
+}): Promise<{ error: Error | null }> {
+  if (!supabase) return { error: new Error("Supabase not configured") };
+  const { error } = await supabase.rpc("report_venue_edit", {
+    p_venue_id: params.venueId,
+    p_field: params.field,
+    p_value: params.value,
+    p_reason: params.reason,
+  });
+  return { error: error ? new Error(venueEditErrorMessage(error)) : null };
+}
+
+/**
+ * The values you have reported at a venue, as `venueEditKey`s — the panel says
+ * "Reported" for them. RLS returns only your own rows; empty for a guest, or while
+ * the table is not deployed.
+ */
+export async function fetchMyVenueEditReports(venueId: string): Promise<Set<string>> {
+  if (!supabase) return new Set();
+  const { data, error } = await supabase
+    .from("venue_edit_reports")
+    .select("field, value")
+    .eq("venue_id", venueId);
+  if (error || !Array.isArray(data)) return new Set();
+  return new Set((data as { field: string; value: string }[]).map((r) => venueEditKey(r.field, r.value)));
 }

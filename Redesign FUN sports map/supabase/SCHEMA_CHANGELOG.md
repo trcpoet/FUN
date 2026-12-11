@@ -9,6 +9,16 @@ An ended public note posted at a venue, kept there by its author, stays in that 
 `get_guest_venue_note_history`, and `get_note_by_id` / the read policy open it. Dropped pins,
 Friends and Private notes never join. See `MIGRATION_ORDER.md`.
 
+## 2026-12-11 — Members report venue fixes
+
+`20261211090000_venue_edit_reports.sql`.
+
+Venue fixes had two guards: two members had to agree, and each could suggest 30 a day. Now
+any fix — shown or still pending — can be reported as wrong, offensive, spam or something
+else. Once its reports reach max(3, its supporters) it comes down everywhere (the venue falls
+back to the next agreed value or to OpenStreetMap's) and cannot be suggested again. Moderators
+get a queue and a reject/restore function, service role only. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Authors choose how long a note stays up
 
 `20261211100000_map_note_lifetimes.sql`.

@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
+  VENUE_EDIT_REPORT_REASONS,
   applyVenueOverrides,
   joinSportKeys,
   pendingFor,
+  venueEditErrorMessage,
+  venueEditKey,
   type CommunityFact,
   type VenueEditField,
   type VenueSuggestion,
@@ -60,5 +63,38 @@ describe("pendingFor", () => {
       { field: "lit", value: "yes", supporters: 1, mine: false, shown: false },
     ];
     expect(pendingFor(all, "name").map((s) => s.value)).toEqual(["A", "C"]);
+  });
+});
+
+describe("venueEditKey", () => {
+  it("tells fields and values apart", () => {
+    expect(venueEditKey("name", "A")).not.toBe(venueEditKey("name", "B"));
+    expect(venueEditKey("name", "lit")).not.toBe(venueEditKey("lit", "name"));
+    expect(venueEditKey("lit", "yes")).toBe(venueEditKey("lit", "yes"));
+  });
+});
+
+describe("venueEditErrorMessage", () => {
+  it("turns the server's refusals into sentences", () => {
+    expect(venueEditErrorMessage({ message: "value_rejected" })).toMatch(/flagged/);
+    expect(venueEditErrorMessage({ message: "nothing_to_report" })).toMatch(/nothing to report/);
+    expect(venueEditErrorMessage({ message: "too_many_reports" })).toMatch(/30 reports/);
+    expect(venueEditErrorMessage({ message: "too_many_suggestions" })).toMatch(/30 suggestions/);
+  });
+
+  it("reads an invalid value as its hint", () => {
+    expect(venueEditErrorMessage({ message: "invalid_value", hint: "Lights are yes or no" })).toBe("Lights are yes or no.");
+    expect(venueEditErrorMessage({ message: "invalid_value" })).toBe("That value isn't valid.");
+  });
+
+  it("passes anything else through", () => {
+    expect(venueEditErrorMessage({ message: "Failed to fetch" })).toBe("Failed to fetch");
+    expect(venueEditErrorMessage({})).toBe("Something went wrong.");
+  });
+});
+
+describe("VENUE_EDIT_REPORT_REASONS", () => {
+  it("offers exactly the reasons the server accepts", () => {
+    expect(VENUE_EDIT_REPORT_REASONS.map((r) => r.reason).sort()).toEqual(["offensive", "other", "spam", "wrong"]);
   });
 });

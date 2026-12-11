@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Loader2, Pencil, Users, X } from "lucide-react";
+import { Check, Flag, Loader2, Pencil, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import type { VenueSelection } from "../mapboxMapTypes";
-import { getVenueSuggestions, suggestVenueEdit, withdrawVenueEdit } from "../../../lib/api";
+import {
+  fetchMyVenueEditReports,
+  getVenueSuggestions,
+  reportVenueEdit,
+  suggestVenueEdit,
+  withdrawVenueEdit,
+} from "../../../lib/api";
 import {
   VENUE_EDIT_FIELDS,
+  VENUE_EDIT_REPORT_REASONS,
   VENUE_SURFACES,
   joinSportKeys,
   pendingFor,
+  venueEditKey,
   type VenueEditField,
+  type VenueEditReportReason,
   type VenueSuggestion,
 } from "../../../lib/venueEditFields";
 import { SPORTS_CATALOG } from "../../../lib/sportsCatalog";
@@ -57,6 +66,10 @@ function currentValue(venue: VenueSelection, field: VenueEditField): string | nu
  * is how you agree); until then it is listed under the fact with an Agree button.
  * Members never see who suggested what, only how many. Guests see the facts and
  * are asked for an account when they tap Edit.
+ *
+ * Any fix — shown or still pending — can be reported (wrong, offensive, spam): enough
+ * reports take it down everywhere and it can't be suggested again
+ * (20261211090000_venue_edit_reports.sql).
  */
 export function VenueSuggestEdits({
   venue,
@@ -76,20 +89,51 @@ export function VenueSuggestEdits({
   const [draft, setDraft] = useState("");
   const [draftSports, setDraftSports] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  /** The values you've reported here (`venueEditKey`s), so they read "Reported". */
+  const [reported, setReported] = useState<Set<string>>(new Set());
+  /** The value whose "why are you reporting this?" row is open. */
+  const [reporting, setReporting] = useState<{ field: VenueEditField; value: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!isMember) {
       setSuggestions([]);
+      setReported(new Set());
       return;
     }
-    const { data } = await getVenueSuggestions(venue.id);
+    const [{ data }, mine] = await Promise.all([getVenueSuggestions(venue.id), fetchMyVenueEditReports(venue.id)]);
     setSuggestions(data);
+    setReported(mine);
   }, [isMember, venue.id]);
 
   useEffect(() => {
     setEditing(null);
+    setReporting(null);
     void load();
   }, [load]);
+
+  const startReport = async (field: VenueEditField, value: string) => {
+    if (ensureSession && !(await ensureSession())) return;
+    setEditing(null);
+    setReporting({ field, value });
+  };
+
+  const sendReport = async (reason: VenueEditReportReason) => {
+    if (busy || !reporting) return;
+    setBusy(true);
+    const { field, value } = reporting;
+    const { error } = await reportVenueEdit({ venueId: venue.id, field, value, reason });
+    setBusy(false);
+    if (error) {
+      toast.error("Couldn't report that", { description: error.message });
+      return;
+    }
+    setReporting(null);
+    setReported((prev) => new Set(prev).add(venueEditKey(field, value)));
+    toast.success("Reported — thanks", { description: "It comes down if other players agree." });
+    await load();
+    // A report can take the shown value down; read the venue again either way.
+    onChanged();
+  };
 
   const startEdit = async (field: VenueEditField) => {
     if (ensureSession && !(await ensureSession())) return;
@@ -165,6 +209,20 @@ export function VenueSuggestEdits({
                       <span className="font-mono tracking-tight">
                         map data: {display(field, community.osm) ?? "not listed"}
                       </span>
+                      {myShown ? null : reported.has(venueEditKey(field, community.value)) ? (
+                        <span className="text-slate-400">· Reported</span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void startReport(field, community.value)}
+                          aria-label={`Report the ${label.toLowerCase()} fix`}
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold text-slate-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                        >
+                          <Flag className="size-3" aria-hidden />
+                          Report
+                        </button>
+                      )}
                     </p>
                   ) : null}
                 </div>
@@ -215,22 +273,66 @@ export function VenueSuggestEdits({
                           Withdraw
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={async () => {
-                            if (ensureSession && !(await ensureSession())) return;
-                            void submit(field, s.value);
-                          }}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-                        >
-                          <Check className="size-3.5" aria-hidden />
-                          Agree
-                        </button>
+                        <span className="flex shrink-0 items-center gap-1">
+                          {reported.has(venueEditKey(field, s.value)) ? (
+                            <span className="px-1 text-xs text-slate-400">Reported</span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void startReport(field, s.value)}
+                              aria-label={`Report “${display(field, s.value)}”`}
+                              title="Report"
+                              className="inline-flex size-7 items-center justify-center rounded-full text-slate-400 hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                            >
+                              <Flag className="size-3.5" aria-hidden />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              if (ensureSession && !(await ensureSession())) return;
+                              void submit(field, s.value);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                          >
+                            <Check className="size-3.5" aria-hidden />
+                            Agree
+                          </button>
+                        </span>
                       )}
                     </li>
                   ))}
                 </ul>
+              ) : null}
+
+              {reporting?.field === field ? (
+                <div
+                  role="group"
+                  aria-label={`Why report “${display(field, reporting.value)}”?`}
+                  className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg bg-surface-2 px-3 py-2"
+                >
+                  <span className="mr-1 text-xs text-slate-400">Why report it?</span>
+                  {VENUE_EDIT_REPORT_REASONS.map(({ reason, label: reasonLabel }) => (
+                    <button
+                      key={reason}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void sendReport(reason)}
+                      className="rounded-full bg-surface-3 px-3 py-1 text-xs font-semibold text-slate-100 hover:bg-white/[0.12] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                    >
+                      {reasonLabel}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setReporting(null)}
+                    className="rounded-full px-3 py-1 text-xs font-semibold text-slate-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                  >
+                    Cancel
+                  </button>
+                </div>
               ) : null}
 
               {isEditing ? (

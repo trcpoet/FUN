@@ -245,7 +245,13 @@ export type {
 
 // Saved venues live in `./savedVenues.ts`.
 export { toggleSavedVenue, fetchMySavedVenues, fetchSavedVenueIds } from "./savedVenues";
-export { getVenueSuggestions, suggestVenueEdit, withdrawVenueEdit } from "./venueEdits";
+export {
+  fetchMyVenueEditReports,
+  getVenueSuggestions,
+  reportVenueEdit,
+  suggestVenueEdit,
+  withdrawVenueEdit,
+} from "./venueEdits";
 
 // The shop lives in `./shop/`: catalog reads, wishlist and bag, and the checkout routes.
 export * from "./shop/shopApi";
