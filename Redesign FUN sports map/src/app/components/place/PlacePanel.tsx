@@ -58,6 +58,12 @@ export type PlacePanelProps = {
   footerHiddenWithAside?: boolean;
   /** For tests and the camera: which panel this is. */
   kind: "venue" | "game" | "create";
+  /**
+   * `overlay` (default) is the panel over the map. `page` is the same content as a page of
+   * its own — the venue page at `/venues/…`: in the normal flow, centred, no slide or swipe,
+   * no focus trap, and a single back arrow that calls `onClose` (the page's "go back").
+   */
+  layout?: "overlay" | "page";
 };
 
 export function PlacePanel({
@@ -72,17 +78,20 @@ export function PlacePanel({
   footer,
   footerHiddenWithAside = true,
   kind,
+  layout = "overlay",
 }: PlacePanelProps) {
-  const panelRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const narrow = useIsNarrowViewport();
   const reduceMotion = useReducedMotion();
   const dragControls = useDragControls();
   const [scrolled, setScrolled] = useState(false);
+  const page = layout === "page";
 
   // A phone's panel is a modal page: trap focus. A desktop panel sits beside a
-  // live map: move focus in on open and out on close, but let Tab leave.
-  useModalA11y(panelRef, true, onClose, { trapFocus: narrow });
-  useHistoryBackClose(narrow, onClose);
+  // live map: move focus in on open and out on close, but let Tab leave. A real
+  // page is neither — the router owns Back, and nothing sits behind it.
+  useModalA11y(panelRef, !page, onClose, { trapFocus: narrow });
+  useHistoryBackClose(narrow && !page, onClose);
 
   const heroThreshold = hero ? 160 : 4;
   const onScroll = useCallback(
@@ -96,7 +105,9 @@ export function PlacePanel({
     if (info.offset.y > SWIPE_CLOSE_PX || info.velocity.y > SWIPE_CLOSE_VELOCITY) onClose();
   };
 
-  const motionProps = reduceMotion
+  const motionProps = page
+    ? {}
+    : reduceMotion
     ? {
         initial: { opacity: 0 },
         animate: { opacity: 1, transition: { duration: 0.15 } },
@@ -117,31 +128,43 @@ export function PlacePanel({
   // The bar is see-through over a hero and solid once it has scrolled away, or
   // from the start when there is no hero to float over.
   const solidBar = scrolled || !hero;
+  const swipeable = narrow && !reduceMotion && !page;
+  // A page is the document's main landmark — a real <main>, so the header inside it
+  // is not read as a second page banner.
+  const Root = page ? motion.main : motion.div;
 
   return (
-    <motion.div
-      ref={panelRef}
-      role="dialog"
-      aria-modal={narrow ? true : undefined}
+    <Root
+      // Either element: the ref is only ever read as an HTMLElement.
+      ref={panelRef as React.RefObject<HTMLDivElement>}
+      role={page ? undefined : "dialog"}
+      aria-modal={!page && narrow ? true : undefined}
       aria-label={title}
       tabIndex={-1}
       data-place-panel={kind}
+      data-layout={layout}
       {...motionProps}
-      drag={narrow && !reduceMotion ? "y" : false}
+      drag={swipeable ? "y" : false}
       dragListener={false}
       dragControls={dragControls}
       dragConstraints={{ top: 0, bottom: 0 }}
       dragElastic={{ top: 0, bottom: 0.9 }}
       onDragEnd={onDragEnd}
       className={cn(
-        "@container fixed z-[70] flex flex-col overflow-hidden text-slate-100 outline-none",
-        // Phone: the whole screen, solid.
-        "inset-0 h-[100dvh] bg-background",
-        // Wider: the left part of the window, glass, the map live beside it.
-        "md:inset-y-0 md:left-0 md:right-auto md:h-full md:border-r md:border-[var(--outline-ghost)]",
-        "md:bg-[rgba(10,15,28,0.93)] md:shadow-[24px_0_60px_rgba(0,0,0,0.45)] md:backdrop-blur-[24px]",
+        "@container flex flex-col overflow-hidden text-slate-100 outline-none",
+        page
+          ? // A page: the whole height, centred and capped on a wide screen.
+            "relative mx-auto h-[100dvh] w-full max-w-5xl bg-background md:border-x md:border-[var(--outline-ghost)]"
+          : [
+              "fixed z-[70]",
+              // Phone: the whole screen, solid.
+              "inset-0 h-[100dvh] bg-background",
+              // Wider: the left part of the window, glass, the map live beside it.
+              "md:inset-y-0 md:left-0 md:right-auto md:h-full md:border-r md:border-[var(--outline-ghost)]",
+              "md:bg-[rgba(10,15,28,0.93)] md:shadow-[24px_0_60px_rgba(0,0,0,0.45)] md:backdrop-blur-[24px]",
+            ],
       )}
-      style={narrow ? undefined : { width: `max(${PLACE_PANEL_MIN_WIDTH_PX}px, ${PLACE_PANEL_FRACTION * 100}vw)` }}
+      style={narrow || page ? undefined : { width: `max(${PLACE_PANEL_MIN_WIDTH_PX}px, ${PLACE_PANEL_FRACTION * 100}vw)` }}
     >
       {/* Top bar. Floats over the hero; becomes solid once the hero scrolls away. */}
       <div
@@ -151,24 +174,32 @@ export function PlacePanel({
         )}
         onPointerDown={(e) => {
           // Swipe down from the bar (not from its buttons) to close a phone's panel.
-          if (!narrow || reduceMotion) return;
+          if (!swipeable) return;
           if ((e.target as Element).closest("button, a, input")) return;
           dragControls.start(e);
         }}
-        style={narrow ? { touchAction: "none" } : undefined}
+        style={swipeable ? { touchAction: "none" } : undefined}
       >
-        {narrow ? (
+        {swipeable ? (
           <span className="absolute left-1/2 top-[calc(0.375rem+env(safe-area-inset-top))] h-1 w-10 -translate-x-1/2 rounded-full bg-white/30" aria-hidden />
         ) : null}
         <div className="flex h-14 items-center gap-2 px-3">
-          {onBack ? (
-            <PanelBarButton label={backLabel} onClick={onBack} onImage={!solidBar}>
+          {page ? (
+            <PanelBarButton label={backLabel} onClick={onClose} onImage={!solidBar}>
               <ArrowLeft className="size-5" aria-hidden />
             </PanelBarButton>
-          ) : null}
-          <PanelBarButton label="Close" onClick={onClose} onImage={!solidBar}>
-            {narrow ? <ChevronDown className="size-5" aria-hidden /> : <X className="size-5" aria-hidden />}
-          </PanelBarButton>
+          ) : (
+            <>
+              {onBack ? (
+                <PanelBarButton label={backLabel} onClick={onBack} onImage={!solidBar}>
+                  <ArrowLeft className="size-5" aria-hidden />
+                </PanelBarButton>
+              ) : null}
+              <PanelBarButton label="Close" onClick={onClose} onImage={!solidBar}>
+                {narrow ? <ChevronDown className="size-5" aria-hidden /> : <X className="size-5" aria-hidden />}
+              </PanelBarButton>
+            </>
+          )}
           <p
             className={cn(
               "min-w-0 flex-1 truncate font-display text-base font-semibold text-white transition-opacity duration-200",
@@ -218,7 +249,7 @@ export function PlacePanel({
           {footer}
         </div>
       ) : null}
-    </motion.div>
+    </Root>
   );
 }
 
