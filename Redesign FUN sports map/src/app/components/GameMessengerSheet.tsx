@@ -29,6 +29,7 @@ import type {
   MapNoteCommentRow,
   MapNoteVisibility,
   NoteInboxRow,
+  PastNoteRow,
 } from "../../lib/supabase";
 import {
   archiveGameChat,
@@ -58,6 +59,7 @@ import {
 import {
   addNoteComment,
   fetchMyNoteInbox,
+  fetchMyPastNotes,
   fetchNoteById,
   fetchNoteComments,
   getGameLatLng,
@@ -80,7 +82,8 @@ import {
 } from "./chat/messageTypes";
 import { useChatTrust, type ChatTrust } from "../../hooks/useChatTrust";
 import { useNoteExpiryClock } from "../../hooks/useNoteExpiryClock";
-import { withoutExpiredNotes } from "../../lib/noteLifetime";
+import { isNoteExpired, noteEndsAtMs, withoutExpiredNotes, type NoteTimes } from "../../lib/noteLifetime";
+import { useSharedNow } from "../../hooks/useSharedNow";
 import { NoteCommentLikeButton } from "./feed/NoteCommentLikeButton";
 import { GameActionBar } from "./game/GameActionBar";
 import { gameViewerRole } from "../lib/gameViewerRole";
@@ -134,6 +137,8 @@ export type NoteThreadFocus = {
   body?: string | null;
   visibility?: MapNoteVisibility | null;
   createdAt?: string | null;
+  /** When the note ends; once it has, the thread is read-only. */
+  expiresAt?: string | null;
   createdBy?: string | null;
   placeName?: string | null;
   /** For "View on map" deep-link without a re-fetch. */
@@ -142,6 +147,23 @@ export type NoteThreadFocus = {
 };
 
 export type MessengerThreadFocus = GameThreadFocus | DmThreadFocus | NoteThreadFocus;
+
+/**
+ * The reply box, unless the open thread is on a note that has ended: then a read-only
+ * notice. Its own minute clock, so the sheet around it doesn't re-render to find out.
+ */
+function NoteComposerGate({ note, children }: { note: NoteTimes | null; children: React.ReactNode }) {
+  const nowMs = useSharedNow(60_000);
+  if (!note || !isNoteExpired(note, nowMs)) return <>{children}</>;
+  const endedMs = noteEndsAtMs(note);
+  return (
+    <p className="mx-3 mb-[max(0.75rem,env(safe-area-inset-bottom))] mt-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-3 text-center text-sm text-slate-300">
+      {endedMs != null
+        ? `This note ended ${formatDistanceToNow(new Date(endedMs), { addSuffix: true })}. It's read-only now.`
+        : "This note has ended. It's read-only now."}
+    </p>
+  );
+}
 
 export type PlanRematchPayload = {
   fromGameId: string;
@@ -420,9 +442,11 @@ export function GameMessengerSheet({
   const [dmMessagesLoading, setDmMessagesLoading] = useState(false);
   // Map-notes Inbox + per-note thread state.
   const [noteInbox, setNoteInbox] = useState<NoteInboxRow[]>([]);
-  // A note's thread leaves the inbox when the note does (72 hours after it was posted).
-  const noteClockMs = useNoteExpiryClock(noteInbox.map((r) => r.created_at));
+  // A note's thread leaves the live list when the note ends (it moves to Past).
+  const noteClockMs = useNoteExpiryClock(noteInbox);
   const liveNoteInbox = withoutExpiredNotes(noteInbox, noteClockMs);
+  /** Ended notes you wrote or replied to — read-only, kept for you (get_my_past_notes). */
+  const [pastNotes, setPastNotes] = useState<PastNoteRow[]>([]);
   const [noteInboxLoading, setNoteInboxLoading] = useState(false);
   /** Segmented Notes inbox: my own notes vs notes I've commented in. */
   const [notesView, setNotesView] = useState<"mine" | "commented">("mine");
@@ -626,6 +650,10 @@ export function GameMessengerSheet({
 
   const loadNoteInbox = useCallback(() => {
     setNoteInboxLoading(true);
+    void fetchMyPastNotes().then(({ data, error }) => {
+      if (error) console.warn("[FUN] past notes", error);
+      setPastNotes(data);
+    });
     void fetchMyNoteInbox().then(({ data, error }) => {
       setNoteInboxLoading(false);
       if (error) {
@@ -1845,6 +1873,13 @@ export function GameMessengerSheet({
               ) : (() => {
                 const myNotes = liveNoteInbox.filter((r) => r.is_author);
                 const commentedNotes = liveNoteInbox.filter((r) => !r.is_author);
+                // Ended while this list was open, plus what the archive holds — once each.
+                const endedHere = noteInbox.filter((r) => !liveNoteInbox.includes(r));
+                const past: NoteInboxRow[] = [
+                  ...endedHere,
+                  ...pastNotes.filter((p) => !endedHere.some((r) => r.id === p.id)),
+                ];
+                const pastFiltered = past.filter((r) => (notesView === "mine" ? r.is_author : !r.is_author));
                 const filtered = notesView === "mine" ? myNotes : commentedNotes;
                 const renderNoteRow = (row: NoteInboxRow) => {
                     const unreadCount = unread.countFor("note", row.id);
@@ -1862,6 +1897,7 @@ export function GameMessengerSheet({
                         body: row.body,
                         visibility: row.visibility,
                         createdAt: row.created_at,
+                        expiresAt: row.expires_at ?? null,
                         createdBy: row.created_by,
                         placeName: row.place_name,
                         lat: row.lat,
@@ -1878,7 +1914,8 @@ export function GameMessengerSheet({
                         <InboxRow
                           unread={unreadCount}
                           onOpen={openThread}
-                          label={`${row.is_author ? "Your note" : "Note"} — open thread`}
+                          ended={isNoteExpired(row, noteClockMs)}
+                          label={`${row.is_author ? "Your note" : "Note"}${isNoteExpired(row, noteClockMs) ? ", ended" : ""} — open thread`}
                         >
                           <div className="flex items-start gap-3">
                             <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/20 bg-cyan-500/10 text-cyan-300">
@@ -1985,6 +2022,17 @@ export function GameMessengerSheet({
                           ) : (
                             <ul className="space-y-1.5">{filtered.map(renderNoteRow)}</ul>
                           )}
+                          {pastFiltered.length > 0 ? (
+                            <section className="mt-5" aria-labelledby="notes-past-heading">
+                              <h3
+                                id="notes-past-heading"
+                                className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400"
+                              >
+                                Past · read-only
+                              </h3>
+                              <ul className="space-y-1.5">{pastFiltered.map(renderNoteRow)}</ul>
+                            </section>
+                          ) : null}
                         </motion.div>
                       </AnimatePresence>
                     </div>
@@ -2154,6 +2202,19 @@ export function GameMessengerSheet({
                 ) : null}
               </div>
 
+              <NoteComposerGate
+                note={
+                  focusThread?.kind === "note"
+                    ? {
+                        created_at: focusThread.createdAt ?? null,
+                        expires_at:
+                          focusThread.expiresAt ??
+                          [...noteInbox, ...pastNotes].find((r) => r.id === focusThread.noteId)?.expires_at ??
+                          null,
+                      }
+                    : null
+                }
+              >
               <Composer
                 value={draft}
                 onChange={setDraft}
@@ -2168,6 +2229,7 @@ export function GameMessengerSheet({
                       : "Message the squad…"
                 }
               />
+              </NoteComposerGate>
             </div>
 
             {threadExpanded && (

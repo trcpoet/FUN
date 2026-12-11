@@ -114,7 +114,7 @@ export function ColocatedNotesModal({
                         {label}
                         <span aria-hidden>·</span>
                         {noteCreatedLabel(note.created_at)}
-                        <NoteTimeLeft createdAt={note.created_at} separator="flex" />
+                        <NoteTimeLeft note={note} separator="flex" />
                         {comments > 0 ? (
                           <>
                             <span aria-hidden>·</span>

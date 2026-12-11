@@ -153,6 +153,12 @@ export type MapNoteRow = {
   like_count?: number | null;
   /** Viewer's own like. Same RPCs — a plain table read cannot know this. */
   liked_by_me?: boolean | null;
+  /** When it leaves the map: its author's choice, at most 72 h after posting. Absent on older reads. */
+  expires_at?: string | null;
+  /** The venue it was posted at; null for a dropped pin. */
+  venue_id?: string | null;
+  /** Whether, once ended, it may appear in that venue's recent history (public notes only). */
+  keep_in_history?: boolean | null;
 };
 
 export type MapNoteCommentRow = {
@@ -211,6 +217,15 @@ export type NoteInboxRow = {
   last_comment_body: string | null;
   last_comment_at: string | null;
   is_author: boolean;
+  /** When the note ends. Absent before `20261211100000_map_note_lifetimes.sql`. */
+  expires_at?: string | null;
+};
+
+/** A note that has ended, from `get_my_past_notes`: yours, or one you replied to. Read-only. */
+export type PastNoteRow = NoteInboxRow & {
+  expires_at: string;
+  venue_id: string | null;
+  keep_in_history: boolean;
 };
 
 export type ProfileNearbyRow = {

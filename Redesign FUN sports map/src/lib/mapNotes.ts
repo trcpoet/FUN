@@ -1,6 +1,6 @@
 import { supabase } from "./supabase";
 import { pickReadRpc } from "./guestRpc";
-import type { MapNoteCommentRow, MapNoteRow, NoteInboxRow } from "./supabase";
+import type { MapNoteCommentRow, MapNoteRow, NoteInboxRow, PastNoteRow } from "./supabase";
 import { isMissingRpc } from "./rpcErrors";
 import { subscribeWithRetry } from "./realtimeRetry";
 
@@ -104,6 +104,43 @@ export async function fetchMyNoteInbox(): Promise<{
   if (!error) return { data: (data as NoteInboxRow[]) ?? [], error: null };
   if (!inboxRpcMissing(error)) return { data: null, error: new Error(error.message) };
   return fetchMyNoteInboxFromTables();
+}
+
+/**
+ * Notes that have ended and that you wrote or replied to, newest ending first — the
+ * private archive. Read-only: replies and likes on them are refused. Empty, not an
+ * error, before `20261211100000_map_note_lifetimes.sql` is applied.
+ */
+export async function fetchMyPastNotes(limit = 50): Promise<{ data: PastNoteRow[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const { data, error } = await supabase.rpc("get_my_past_notes", { p_limit: limit });
+  if (!error) return { data: (data as PastNoteRow[]) ?? [], error: null };
+  if (inboxRpcMissing(error)) return { data: [], error: null };
+  return { data: [], error: new Error(error.message) };
+}
+
+/**
+ * The author ends a note now (`hoursFromNow` 0) or keeps it up longer. The server caps
+ * it at 3 days after posting and answers with the note's new end.
+ */
+export async function setMapNoteExpiry(
+  noteId: string,
+  hoursFromNow: number,
+): Promise<{ expiresAt: string | null; error: Error | null }> {
+  if (!supabase) return { expiresAt: null, error: new Error("Supabase not configured") };
+  const { data, error } = await supabase.rpc("set_map_note_expiry", {
+    p_note_id: noteId,
+    p_hours_from_now: Math.max(0, hoursFromNow),
+  });
+  if (error) return { expiresAt: null, error: new Error(error.message) };
+  return { expiresAt: typeof data === "string" ? data : null, error: null };
+}
+
+/** The author keeps a public note at a venue out of (or back in) that venue's recent history. */
+export async function setMapNoteHistory(noteId: string, keep: boolean): Promise<{ error: Error | null }> {
+  if (!supabase) return { error: new Error("Supabase not configured") };
+  const { error } = await supabase.rpc("set_map_note_history", { p_note_id: noteId, p_keep: keep });
+  return { error: error ? new Error(error.message) : null };
 }
 
 /**
