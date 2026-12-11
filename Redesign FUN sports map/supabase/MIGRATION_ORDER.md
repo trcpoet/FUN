@@ -735,8 +735,7 @@ is done.
   the ledger records it, that note is hidden (1 total, 0 live), and over `/rest/v1` a guest
   still gets 200 from `get_guest_notes_nearby` and 42501 from `get_notes_nearby`.
 
-- **`20261211100000_map_note_lifetimes.sql` — ⏳ PENDING: apply before merging
-  `feat/note-lifetimes`.**
+- **`20261211100000_map_note_lifetimes.sql` — ✅ APPLIED 2026-12-11.**
   A note's author picks how long it stays up — 3, 24 (default) or 72 hours — and can end it
   early or keep it up longer within 72 hours of posting. Adds `map_notes.expires_at`
   (backfilled `created_at + 72h`, so nothing live changes; CHECK `<= created_at +
@@ -765,6 +764,9 @@ is done.
   the author ends, extends (capped at 72 h after posting) or opts a note out of history;
   direct edits of `expires_at` / `created_at` and inserts with an end are refused, the 72 h
   CHECK holds for service_role; grants are as listed; one `create_map_note` remains.
+  After applying: columns, CHECK, functions and grants as above, the ledger records it, the
+  one existing note got `created_at + 72h` (ended), and over `/rest/v1` a guest gets 200 from
+  `get_guest_notes_nearby` and 42501 from `get_my_past_notes` and `set_map_note_expiry`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
