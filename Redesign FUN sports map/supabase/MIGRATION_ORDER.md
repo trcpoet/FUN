@@ -805,8 +805,7 @@ is done.
   one existing note got `created_at + 72h` (ended), and over `/rest/v1` a guest gets 200 from
   `get_guest_notes_nearby` and 42501 from `get_my_past_notes` and `set_map_note_expiry`.
 
-- **`20261211110000_venue_note_history.sql` — ⏳ PENDING: apply before merging
-  `feat/note-place-history`.**
+- **`20261211110000_venue_note_history.sql` — ✅ APPLIED 2026-12-11.**
   A venue keeps its recent notes. Once a note ends, if it was public, posted at a venue
   (`venue_id`) and its author left `keep_in_history` on (the composer's default, stated
   before posting), it stays readable — read-only — in that venue's "Earlier at" list for
@@ -826,6 +825,9 @@ is done.
   or in the feed; replies, direct inserts and likes on it are refused; when the author takes
   it out of history it leaves the list and strangers lose it, the replier keeps it; grants
   as listed.
+  After applying: functions, grants, the policy and the index as above, the ledger records
+  it, and over `/rest/v1` a guest gets 200 from `get_guest_venue_note_history` and 42501 from
+  `get_venue_note_history`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
