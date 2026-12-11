@@ -139,7 +139,7 @@ export function NoteFeedCard(props: {
       />
       <MetaLine icon={MapPin}>
         Pinned {relTime(item.created_at)}
-        <NoteTimeLeft createdAt={item.created_at} separator="inline" />
+        <NoteTimeLeft note={item} separator="inline" />
       </MetaLine>
       <p className="whitespace-pre-wrap break-words font-display text-lg font-semibold leading-snug text-white">
         {item.body}

@@ -735,8 +735,7 @@ is done.
   the ledger records it, that note is hidden (1 total, 0 live), and over `/rest/v1` a guest
   still gets 200 from `get_guest_notes_nearby` and 42501 from `get_notes_nearby`.
 
-- **`20261211090000_venue_edit_reports.sql` — ⏳ PENDING. Apply before merging the
-  "report a venue fix" PR**, then record it with `migration repair --status applied 20261211090000`.
+- **`20261211090000_venue_edit_reports.sql` — ✅ APPLIED 2026-12-11.**
   Members report a venue fix (shown or pending) as wrong, offensive, spam or other. Adds
   `venue_edit_reports` (identity-bearing: RLS, members read only their own rows, writes only
   through `report_venue_edit`) and `venue_edit_rejections` (no user ids, no grants). A value
@@ -763,6 +762,48 @@ is done.
   cannot read rejections or the queue, write either table, or moderate; the queue, reject and
   restore work for the service role; the 31st report in a day is refused. Applying twice is a
   no-op.
+
+  Rehearsed on production in a rolled-back transaction first: the three replaced bodies matched
+  20261210110000; two real members' suggestion showed, three reports took it down
+  (`community`) and the map read went back to the OSM name; the list hid it, re-suggesting
+  was refused (`value_rejected`), and `restore` brought it back. After applying: every object,
+  policy, trigger and grant checked, the three bodies carry the rejection check, the ledger
+  records it, and over `/rest/v1` a guest gets 200 from the map read and `venue_overrides` and
+  42501 from `venue_edit_reports`, `venue_edit_rejections`, the queue, `report_venue_edit` and
+  `moderate_venue_edit`.
+
+- **`20261211100000_map_note_lifetimes.sql` — ✅ APPLIED 2026-12-11.**
+  A note's author picks how long it stays up — 3, 24 (default) or 72 hours — and can end it
+  early or keep it up longer within 72 hours of posting. Adds `map_notes.expires_at`
+  (backfilled `created_at + 72h`, so nothing live changes; CHECK `<= created_at +
+  map_note_lifetime()`), `venue_id` (kept by `create_map_note` only if that
+  `osm_sports_venues` row is within 250 m) and `keep_in_history` (default true, for the
+  venue history that follows). `create_map_note` gains `p_lifetime_hours`, `p_venue_id`,
+  `p_keep_in_history` (defaulted, so old calls resolve; dropped and re-granted). New:
+  `set_map_note_expiry` and `set_map_note_history` (author only), `get_my_past_notes` (ended
+  notes you wrote or replied to), `map_note_has_replied` (SECURITY DEFINER, so the read policy
+  can ask without recursing). The `map_notes` read policy now also lets the author and
+  repliers read ended notes; so every list — `get_notes_nearby`, `get_unified_feed`,
+  `get_live_nearby`, `get_my_note_inbox`, `get_my_unread_counts` — filters `expires_at >
+  now()` itself, and `get_note_by_id` returns an ended note only to them (live-only for
+  guests). The three insert policies (comments, likes, comment likes) and
+  `map_note_visible_to` stay live-only. `get_notes_nearby`, `get_note_by_id`, both guest
+  wrappers and `get_my_note_inbox` gain `expires_at` / `venue_id` / `keep_in_history` and are
+  dropped, recreated and re-granted as before. Direct INSERT/UPDATE on `map_notes` is narrowed
+  to the text columns for `authenticated` (and revoked for `anon`).
+
+  Rehearsed on production in a rolled-back transaction (44/44 probes): a 5-argument call
+  still creates a note (24 h); 3 h is honoured and 5 h refused; a venue id is kept at the
+  venue and dropped 250 m+ away; existing notes got `created_at + 72h`; guest and member maps,
+  feed, live list and inbox show live notes only; the author and a replier open an ended note
+  and read its thread, a stranger and a guest cannot; replies, direct comment inserts, likes
+  and comment likes on it are refused; both archives list it, the stranger's doesn't; only
+  the author ends, extends (capped at 72 h after posting) or opts a note out of history;
+  direct edits of `expires_at` / `created_at` and inserts with an end are refused, the 72 h
+  CHECK holds for service_role; grants are as listed; one `create_map_note` remains.
+  After applying: columns, CHECK, functions and grants as above, the ledger records it, the
+  one existing note got `created_at + 72h` (ended), and over `/rest/v1` a guest gets 200 from
+  `get_guest_notes_nearby` and 42501 from `get_my_past_notes` and `set_map_note_expiry`.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 

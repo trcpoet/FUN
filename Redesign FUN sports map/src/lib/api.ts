@@ -11,7 +11,6 @@ import { applyVenueOverrides } from "./venueEditFields";
 import { isMissingRpc } from "./rpcErrors";
 import { retryTransient } from "./retryTransient";
 import { isGuestSession, pickReadRpc } from "./guestRpc";
-import { NOTE_LIFETIME_HOURS } from "./noteLifetime";
 import { subscribeWithRetry } from "./realtimeRetry";
 import { parseAthleteProfile, type AthleteProfilePayload } from "./athleteProfile";
 import { parseGender, type Gender } from "./gamePreferenceOptions";
@@ -102,6 +101,12 @@ export async function createMapNote(params: {
   body: string;
   visibility: MapNoteVisibility;
   placeName?: string | null;
+  /** 3, 24 or 72 — how long it stays up. The server defaults to 24. */
+  lifetimeHours?: number;
+  /** The venue it's posted at; the server keeps it only if the note is within 250 m. */
+  venueId?: string | null;
+  /** Whether, once ended, a public note at a venue may appear in its recent history. */
+  keepInHistory?: boolean;
 }): Promise<{ data: MapNoteRow | null; error: Error | null }> {
   if (!supabase) return { data: null, error: new Error("Supabase not configured") };
   const trimmed = params.body.trim();
@@ -112,6 +117,9 @@ export async function createMapNote(params: {
     p_body: trimmed.slice(0, 2000),
     p_visibility: params.visibility,
     p_place_name: params.placeName?.trim() ? params.placeName.trim() : null,
+    p_lifetime_hours: params.lifetimeHours ?? 24,
+    p_venue_id: params.venueId ?? null,
+    p_keep_in_history: params.keepInHistory ?? true,
   });
   expireFeed();
   if (error && isMissingMapNotesRpc(error)) {
@@ -211,8 +219,8 @@ export async function addNoteComment(params: {
     };
   }
   if (error && /note_not_found/.test(error.message)) {
-    // One answer for "expired", "removed" and "not yours to see" — the RPC won't say which.
-    return { data: null, error: new Error(`This note is gone. Notes last ${NOTE_LIFETIME_HOURS} hours.`) };
+    // One answer for "ended", "removed" and "not yours to see" — the RPC won't say which.
+    return { data: null, error: new Error("This note has ended or was removed, so it can't take replies.") };
   }
   return { data: (data as MapNoteCommentRow) ?? null, error: error ? new Error(error.message) : null };
 }
@@ -272,7 +280,10 @@ export type { GameCommentRow, GameSocialCounts } from "./gameSocial";
 // rest of the app keeps importing data helpers from the centralized API layer.
 export {
   fetchMyNoteInbox,
+  fetchMyPastNotes,
   fetchNoteById,
+  setMapNoteExpiry,
+  setMapNoteHistory,
   subscribeNoteComments,
 } from "./mapNotes";
 

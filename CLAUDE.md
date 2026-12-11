@@ -181,13 +181,17 @@ account at the moment it is tapped, and returns the person to what they tapped.
 - Stripe is called over REST from Edge (`server/lib/stripe.ts`), API version pinned. Keep test
   keys until the Terms of Sale (`src/lib/legal.ts`) and company details are real.
 
-### Map notes last 72 hours
-A map note disappears 72 hours after it is posted; posts, comments and reviews last. The rule
-is `map_note_lifetime()` in SQL (`supabase/migrations/20261210140000_*`), and every note read
-checks it — the `map_notes` read policy, plus each SECURITY DEFINER function that reads notes
-and so bypasses RLS. A new note read must check it too. `NOTE_LIFETIME_HOURS` in
-`src/lib/noteLifetime.ts` mirrors it so an open map and cached feeds drop a note on time.
-Expired notes are hidden, not deleted.
+### Map notes end; posts, comments and reviews last
+A map note's author picks how long it stays up (3 hours, 24 by default, or 3 days) and can end
+it early or keep it up longer, never past 72 hours after posting. `map_notes.expires_at` holds
+the end, and `map_note_lifetime()` is the ceiling (a CHECK). Every *list* of notes filters
+`expires_at > now()` itself — the read policy is not enough, because it lets a note's author
+and the people who replied keep reading it, read-only, after it ends (`get_my_past_notes`). A
+new note list must filter too, and replies and likes stay live-only. Direct writes to
+`map_notes` are limited to the text columns; the end, `venue_id` and `keep_in_history` change
+only through `create_map_note`, `set_map_note_expiry` and `set_map_note_history`
+(`supabase/migrations/20261211100000_*`). `src/lib/noteLifetime.ts` mirrors the rules so an
+open map and cached feeds drop a note when it ends.
 
 ### Centralized API Rule
 **Never call `supabase` directly from components.** All data operations go through `src/lib/api.ts`. This:
