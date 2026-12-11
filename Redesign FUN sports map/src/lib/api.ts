@@ -1010,6 +1010,30 @@ export async function getGamesNearby(
   return { data: (data as GameRow[]) ?? null, error: error ? new Error(error.message) : null };
 }
 
+/**
+ * Games around a point, for a screen that has no map — the venue page.
+ *
+ * Unlike `getGamesNearby` this works signed out: the member/guest pair is chosen by
+ * session in `pickReadRpc`, so a guest reads the wrapper that names no host (what, where,
+ * when, how many — never who). Retried like the map's own read: a 5xx says nothing about
+ * whether games exist here.
+ */
+export async function fetchGamesNearPoint(
+  lat: number,
+  lng: number,
+  radiusKm: number
+): Promise<{ data: GameRow[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const fn = await pickReadRpc("get_games_nearby", "get_guest_games_nearby");
+  const { data, error } = await retryTransient(() =>
+    supabase!.rpc(fn, { lat, lng, radius_km: radiusKm }),
+  );
+  return {
+    data: (data as GameRow[] | null) ?? [],
+    error: error ? new Error(error.message || "Couldn't load games nearby.") : null,
+  };
+}
+
 /** A game from `get_suggested_games`: a `GameRow` plus why it was suggested. */
 export type SuggestedGameRow = GameRow & {
   /** 0-1. Sport match 40%, time-to-start 25%, distance 20%, spots 10%, host trust 5%. */

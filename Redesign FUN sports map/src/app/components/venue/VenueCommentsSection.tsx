@@ -134,7 +134,7 @@ export function VenueCommentsSection({ venue, currentUserId, ensureSession }: Pr
           {loaded && rows.length > 0 ? (
             <span className="text-xs text-slate-400 tabular-nums">{rows.length}</span>
           ) : (
-            <span className="text-xs text-slate-500">Ask about pickup here</span>
+            <span className="text-xs text-slate-400">Ask about pickup here</span>
           )}
         </span>
         <ChevronDown
