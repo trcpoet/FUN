@@ -768,6 +768,25 @@ is done.
   one existing note got `created_at + 72h` (ended), and over `/rest/v1` a guest gets 200 from
   `get_guest_notes_nearby` and 42501 from `get_my_past_notes` and `set_map_note_expiry`.
 
+- **`20261211120000_venues_near_uncapped.sql` — ⏳ PENDING. Apply BEFORE merging
+  `fix/venues-uncapped`.** Additive: a new function and an index, nothing dropped or changed.
+  `get_venues_near(p_lat, p_lng, p_radius_km, p_min_radius_km default 0, p_limit default
+  20000)` returns every venue in a true circle (or the ring above `p_min_radius_km`) as ONE
+  json document — `{total, radius_km, min_radius_km, columns, rows}`, row tuples, osm_type/osm_id
+  left to `id` — so PostgREST's `max_rows = 1000` does not apply. Same access rules,
+  `venue_overrides` and equirectangular distance as `get_venues_in_bbox`; its own ceiling is
+  20,000 (`total` counts before it). Granted to `anon, authenticated`; exposes no identity.
+  Also `osm_sports_venues_listable_lat_lng_idx`: `(lat, lng)` over only the rows that pass both
+  access rules (half the table is unnamed backyard pools), which both venue reads use.
+  `get_venues_in_bbox` is untouched, so the deployed client keeps working; the new client
+  falls back to it if this file is missing.
+
+  Rehearsed on production in a rolled-back transaction, as `anon`: Grapevine 25 km 3,959
+  venues in 31 ms (305 KB before gzip), Houston 4,645 in 37 ms, LA Westside 7,794 in 62 ms; the
+  Grapevine 25–50 km ring 5,768, which with the 25 km circle makes exactly the 9,727 of the
+  50 km circle; an empty area returns `total: 0` and `rows: []`. Before the index the LA scan
+  alone took 175–500 ms (20,514 of 29,768 rows filtered out one by one); with it, 4–10 ms.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

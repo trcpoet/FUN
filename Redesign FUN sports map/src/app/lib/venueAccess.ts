@@ -147,9 +147,10 @@ export function venueAccessTier(venue: VenueAccessInput): VenueAccessVerdict {
 /**
  * PostgREST filters that drop rules 1 and 2 server-side.
  *
- * Purely an optimization, and a load-bearing one: `fetchSportsVenuesFromDb` caps at 8000 rows
- * BEFORE any client filtering, so in a dense suburb the cap would otherwise be spent on backyard
- * pools we are about to discard, truncating the real pitches. This must never exclude more than
+ * Used only by the legacy table read in `fetchSportsVenuesFromDb` (a deployment without the
+ * venue RPCs), which PostgREST caps at 1,000 rows BEFORE any client filtering — so in a dense
+ * suburb the cap would otherwise be spent on backyard pools we are about to discard, truncating
+ * the real pitches. The RPCs apply the same two rules in SQL. This must never exclude more than
  * `venueAccessTier` would — `venueAccess.test.ts` asserts the two agree row-for-row.
  *
  * Each entry is one `.or()` argument, and chained `.or()` calls AND together. The explicit

@@ -28,6 +28,21 @@ const SOCCER_PITCH_ROW = {
 
 type TableResult = { data: unknown[] | null; error: unknown };
 
+/** What `get_venues_near` sends: row tuples under a column list, osm_type/osm_id left to `id`. */
+const NEAR_COLUMNS = ["id", "lat", "lng", "name", "sport", "leisure", "access"] as const;
+
+function nearDoc(rows: unknown[], total = rows.length) {
+  return {
+    total,
+    radius_km: 25,
+    min_radius_km: 0,
+    columns: [...NEAR_COLUMNS],
+    rows: rows.map((r) => NEAR_COLUMNS.map((c) => (r as Record<string, unknown>)[c] ?? null)),
+  };
+}
+
+const MISSING_RPC = { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
+
 /**
  * PostgREST query-builder double, per table: every filter returns `this`, awaiting resolves.
  * Table-aware because a zero-row venue read now asks `venue_coverage` whether anyone has
@@ -35,8 +50,12 @@ type TableResult = { data: unknown[] | null; error: unknown };
  */
 function makeSupabaseStub(
   byTable: Record<string, TableResult>,
-  /** `rpcMissing` simulates a deployment that has not applied the proximity migration yet. */
-  opts?: { rpcMissing?: boolean }
+  /**
+   * `nearMissing`: `get_venues_near` is not deployed yet (the bbox RPC still is).
+   * `rpcMissing`: neither RPC is — a deployment older than the proximity migration.
+   * `nearTotal`: what `get_venues_near` says it matched, to simulate its 20,000 ceiling.
+   */
+  opts?: { rpcMissing?: boolean; nearMissing?: boolean; nearTotal?: number }
 ) {
   const from = vi.fn((table: string) => {
     const result = byTable[table] ?? { data: [], error: null };
@@ -48,12 +67,22 @@ function makeSupabaseStub(
     return builder;
   });
 
-  // The venue read prefers `get_venues_in_bbox`, which serves the same rows as the table.
-  // Params are declared so assertions can read back the function name and arguments.
-  const rpc = vi.fn((_fn: string, _args?: Record<string, unknown>) => {
-    const result: TableResult = opts?.rpcMissing
-      ? { data: null, error: { code: "PGRST202", message: "Could not find the function" } }
-      : (byTable.osm_sports_venues ?? { data: [], error: null });
+  // The venue read prefers `get_venues_near` (the same rows as one document), then
+  // `get_venues_in_bbox` (the same rows as a set). Params are declared so assertions can read
+  // back the function name and arguments.
+  const rpc = vi.fn((fn: string, _args?: Record<string, unknown>) => {
+    const venues = byTable.osm_sports_venues ?? { data: [], error: null };
+    let result: { data: unknown; error: unknown };
+    if (fn === "get_venues_near") {
+      result =
+        opts?.rpcMissing || opts?.nearMissing
+          ? MISSING_RPC
+          : venues.error
+            ? venues
+            : { data: nearDoc(venues.data ?? [], opts?.nearTotal), error: null };
+    } else {
+      result = opts?.rpcMissing ? MISSING_RPC : venues;
+    }
     const builder: Record<string, unknown> = { abortSignal: vi.fn(() => builder) };
     builder.then = (resolve: (v: unknown) => unknown) => Promise.resolve(result).then(resolve);
     return builder;
@@ -150,32 +179,130 @@ describe("fetchSportsVenuesFromDb outcomes", () => {
     expect(out.geojson.features[0]!.properties.id).toBe("way/461237079");
   });
 
-  it("reads through the proximity RPC, not a bbox table scan", async () => {
-    // PostgREST caps responses at 1000 rows, so whichever rows come back are the only ones the
-    // map can ever see. Ordering by distance has to happen server-side, before that cap — the
-    // old `.order("id")` read returned an arbitrary geographic sample and then sorted it, which
-    // is how a 33 km pitch outranked venues that were never fetched.
+  it("reads a circle through get_venues_near, in one call", async () => {
+    // PostgREST cuts every set-returning response at 1,000 rows. `get_venues_near` returns one
+    // document instead, so a circle comes back whole — and nothing else needs to be asked.
     const stub = makeSupabaseStub(withVenues([SOCCER_PITCH_ROW]));
     const { fetchSportsVenuesFromDb } = await loadModule(stub);
 
-    const out = await fetchSportsVenuesFromDb(BBOX);
+    const out = await fetchSportsVenuesFromDb({ lat: 32.73, lng: -97.12, radiusKm: 25 });
 
     expect(out.status).toBe("ok");
     expect(stub.rpc).toHaveBeenCalledTimes(1);
-    expect(stub.rpc.mock.calls[0]![0]).toBe("get_venues_in_bbox");
-    expect(stub.rpc.mock.calls[0]![1]).toMatchObject({
-      p_min_lat: BBOX.minLat,
-      p_max_lat: BBOX.maxLat,
-      p_min_lng: BBOX.minLng,
-      p_max_lng: BBOX.maxLng,
+    expect(stub.rpc.mock.calls[0]![0]).toBe("get_venues_near");
+    expect(stub.rpc.mock.calls[0]![1]).toEqual({
+      p_lat: 32.73,
+      p_lng: -97.12,
+      p_radius_km: 25,
+      p_min_radius_km: 0,
     });
     // The table read is the fallback only; it must not fire when the RPC answers.
     expect(stub.from).not.toHaveBeenCalledWith("osm_sports_venues");
   });
 
-  it("falls back to the bbox table read when the RPC is not deployed yet", async () => {
-    // The migration ships separately from the bundle, so a deployment can legitimately run this
-    // code before the function exists. Venues ordered by id beat no venues at all.
+  it("asks for only the ring when a list looks further out", async () => {
+    const stub = makeSupabaseStub(withVenues([SOCCER_PITCH_ROW]));
+    const { fetchSportsVenuesFromDb } = await loadModule(stub);
+
+    await fetchSportsVenuesFromDb({ lat: 32.73, lng: -97.12, radiusKm: 50, minRadiusKm: 25 });
+
+    expect(stub.rpc.mock.calls[0]![1]).toMatchObject({ p_radius_km: 50, p_min_radius_km: 25 });
+  });
+
+  it("keeps every venue, well past the old 1,000-row cap", async () => {
+    // The bug this read exists for: a 25 km circle around Grapevine holds ~4,000 venues and the
+    // map was shown the nearest 1,000.
+    const rows = Array.from({ length: 2500 }, (_, i) => ({
+      ...SOCCER_PITCH_ROW,
+      id: `way/${1000 + i}`,
+      lat: 32.73 + i * 1e-5,
+    }));
+    const { fetchSportsVenuesFromDb } = await loadModule(makeSupabaseStub(withVenues(rows)));
+
+    const out = await fetchSportsVenuesFromDb({ lat: 32.73, lng: -97.12, radiusKm: 25 });
+
+    expect(out.status).toBe("ok");
+    if (out.status !== "ok") return;
+    expect(out.geojson.features).toHaveLength(2500);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("says so when the server matched more than it sent", async () => {
+    const { fetchSportsVenuesFromDb } = await loadModule(
+      makeSupabaseStub(withVenues([SOCCER_PITCH_ROW]), { nearTotal: 20001 })
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const out = await fetchSportsVenuesFromDb({ lat: 32.73, lng: -97.12, radiusKm: 25 });
+
+    warn.mockRestore();
+    expect(out.status === "ok" && out.truncated).toBe(true);
+  });
+
+  it("reads a box as the circle through its corners, then clips back to the box", async () => {
+    // Box callers (a venue page's neighbours) get exactly the ground they asked for.
+    const outside = { ...SOCCER_PITCH_ROW, id: "way/2", lat: BBOX.maxLat + 0.001 };
+    const stub = makeSupabaseStub(withVenues([SOCCER_PITCH_ROW, outside]));
+    const { fetchSportsVenuesFromDb } = await loadModule(stub);
+
+    const out = await fetchSportsVenuesFromDb(BBOX);
+
+    const args = stub.rpc.mock.calls[0]![1] as Record<string, number>;
+    expect(args.p_lat).toBeCloseTo((BBOX.minLat + BBOX.maxLat) / 2, 9);
+    expect(args.p_lng).toBeCloseTo((BBOX.minLng + BBOX.maxLng) / 2, 9);
+    // Half the box's diagonal: ~1.1 km north–south by ~1.4 km east–west.
+    expect(args.p_radius_km).toBeGreaterThan(1.7);
+    expect(args.p_radius_km).toBeLessThan(1.9);
+    expect(out.status === "ok" && out.geojson.features.map((f) => f.properties.id)).toEqual([
+      "way/461237079",
+    ]);
+  });
+
+  it("reports 'unavailable' — not an empty area — for a document it cannot read", async () => {
+    const seqRpc = vi.fn(() => {
+      const builder: Record<string, unknown> = { abortSignal: vi.fn(() => builder) };
+      builder.then = (resolve: (v: unknown) => unknown) =>
+        Promise.resolve({ data: [SOCCER_PITCH_ROW], error: null }).then(resolve);
+      return builder;
+    });
+    const stub = { ...makeSupabaseStub(uncachedArea()), rpc: seqRpc };
+    const { fetchSportsVenuesFromDb } = await loadModule(stub);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const out = await fetchSportsVenuesFromDb(BBOX);
+
+    warn.mockRestore();
+    expect(out.status).toBe("unavailable");
+  });
+
+  it("falls back to the capped bbox RPC while get_venues_near is not deployed", async () => {
+    // The migration ships separately from the bundle. The legacy read answers for the bbox, so
+    // its rows are trimmed to the circle that was asked for.
+    const far = { ...SOCCER_PITCH_ROW, id: "way/3", lat: 32.73 + 0.2 }; // ~22 km north
+    const stub = makeSupabaseStub(withVenues([SOCCER_PITCH_ROW, far]), { nearMissing: true });
+    const { fetchSportsVenuesFromDb } = await loadModule(stub);
+
+    const out = await fetchSportsVenuesFromDb({ lat: 32.7273, lng: -97.1173, radiusKm: 10 });
+
+    expect(stub.rpc.mock.calls.map((c) => c[0])).toEqual(["get_venues_near", "get_venues_in_bbox"]);
+    expect(out.status === "ok" && out.geojson.features.map((f) => f.properties.id)).toEqual([
+      "way/461237079",
+    ]);
+  });
+
+  it("trims a legacy answer to the ring, too", async () => {
+    const inner = SOCCER_PITCH_ROW; // at the centre: inside the first circle, not the ring
+    const inRing = { ...SOCCER_PITCH_ROW, id: "way/4", lat: 32.7273 + 0.15 }; // ~16.7 km
+    const stub = makeSupabaseStub(withVenues([inner, inRing]), { nearMissing: true });
+    const { fetchSportsVenuesFromDb } = await loadModule(stub);
+
+    const out = await fetchSportsVenuesFromDb({ lat: 32.7273, lng: -97.1173, radiusKm: 25, minRadiusKm: 10 });
+
+    expect(out.status === "ok" && out.geojson.features.map((f) => f.properties.id)).toEqual(["way/4"]);
+  });
+
+  it("falls back to the bbox table read when neither RPC is deployed", async () => {
+    // A deployment older than the proximity migration. Venues ordered by id beat no venues.
     const stub = makeSupabaseStub(withVenues([SOCCER_PITCH_ROW]), { rpcMissing: true });
     const { fetchSportsVenuesFromDb } = await loadModule(stub);
 
@@ -669,7 +796,7 @@ describe("fetchSportsVenuesFromDb retries a transient API failure", () => {
   it("recovers when the retry succeeds, instead of reporting the area unavailable", async () => {
     const seq = makeSequencedStub([
       { data: null, error: { status: 503, message: "Service Unavailable" } },
-      { data: [SOCCER_PITCH_ROW], error: null },
+      { data: nearDoc([SOCCER_PITCH_ROW]) as unknown as unknown[], error: null },
     ]);
     const { fetchSportsVenuesFromDb } = await loadModule(seq.stub);
 
@@ -689,5 +816,61 @@ describe("fetchSportsVenuesFromDb retries a transient API failure", () => {
 
     expect(seq.attempts()).toBe(1);
     expect(out.status).toBe("unavailable");
+  });
+});
+
+describe("decodeVenueColumns", () => {
+  const load = async () => (await loadModule(makeSupabaseStub({}))).decodeVenueColumns;
+
+  it("turns tuples back into map rows, splitting osm_type and osm_id out of the id", async () => {
+    const decode = await load();
+    const out = decode(nearDoc([{ ...SOCCER_PITCH_ROW, name: "Doug Russell", access: "yes" }]));
+    expect(out).toEqual({
+      total: 1,
+      rows: [
+        {
+          id: "way/461237079",
+          lat: 32.7273042,
+          lng: -97.1172948,
+          name: "Doug Russell",
+          sport: "soccer",
+          leisure: "pitch",
+          access: "yes",
+          osm_type: "way",
+          osm_id: 461237079,
+        },
+      ],
+    });
+  });
+
+  it("finds columns by name, so the server can reorder or add one", async () => {
+    const decode = await load();
+    const out = decode({
+      total: 1,
+      columns: ["lng", "extra", "lat", "id"],
+      rows: [[-97.1, "ignored", 32.7, "node/12"]],
+    });
+    expect(out?.rows[0]).toMatchObject({ id: "node/12", lat: 32.7, lng: -97.1, osm_type: "node", osm_id: 12, name: null });
+  });
+
+  it("skips a malformed tuple rather than failing the whole read", async () => {
+    const decode = await load();
+    const doc = nearDoc([SOCCER_PITCH_ROW]);
+    doc.rows.push(["not-an-osm-id", 1, 2, null, null, null, null]);
+    doc.rows.push([null, 1, 2, null, null, null, null]);
+    doc.rows.push(["way/9", "north", 2, null, null, null, null]);
+    expect(decode(doc)?.rows.map((r) => r.id)).toEqual(["way/461237079"]);
+  });
+
+  it("returns null for something that is not this document at all", async () => {
+    const decode = await load();
+    expect(decode(null)).toBeNull();
+    expect(decode([SOCCER_PITCH_ROW])).toBeNull();
+    expect(decode({ columns: ["name"], rows: [] })).toBeNull();
+  });
+
+  it("reads an empty area as zero rows, not as a failure", async () => {
+    const decode = await load();
+    expect(decode(nearDoc([]))).toEqual({ rows: [], total: 0 });
   });
 });

@@ -13,6 +13,7 @@ import type { GameRow } from "../../lib/supabase";
 import { isGameEnded, isGameLive } from "../../lib/mapGameTimer";
 import { haversineDistanceMeters } from "./gamesAtVenue";
 import type { VenueAnchor } from "./notesAtVenue";
+import { venueIndexFor } from "./venueGrid";
 
 export type { VenueAnchor };
 
@@ -50,12 +51,14 @@ export function activeGamesNearPoint(
  */
 export function partitionGamesByVenue(
   games: GameRow[],
-  venues: VenueAnchor[],
+  venues: readonly VenueAnchor[],
   radiusMeters: number,
   nowMs: number
 ): { anchored: Map<string, GameRow[]>; floating: GameRow[] } {
   const anchored = new Map<string, GameRow[]>();
   const floating: GameRow[] = [];
+  // Grid lookup, not a scan of every venue: a venue read now returns thousands.
+  const index = venueIndexFor(venues);
 
   for (const game of games) {
     if (isGameEnded(game, nowMs)) {
@@ -63,24 +66,14 @@ export function partitionGamesByVenue(
       continue;
     }
 
-    let nearestId: string | null = null;
-    let nearestDistance = Infinity;
-
-    for (const venue of venues) {
-      const d = haversineDistanceMeters(venue.lat, venue.lng, game.lat, game.lng);
-      if (d <= radiusMeters && d < nearestDistance) {
-        nearestDistance = d;
-        nearestId = venue.id;
-      }
-    }
-
-    if (nearestId === null) {
+    const nearest = index.nearestWithin(game.lat, game.lng, radiusMeters);
+    if (nearest === null) {
       floating.push(game);
       continue;
     }
-    const list = anchored.get(nearestId) ?? [];
+    const list = anchored.get(nearest.id) ?? [];
     list.push(game);
-    anchored.set(nearestId, list);
+    anchored.set(nearest.id, list);
   }
 
   return { anchored, floating };

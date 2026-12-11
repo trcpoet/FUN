@@ -7,6 +7,7 @@
  */
 import type { MapNoteRow } from "../../lib/supabase";
 import { haversineDistanceMeters } from "./gamesAtVenue";
+import { venueIndexFor } from "./venueGrid";
 
 /** The subset of a venue this module needs: an id and a position. */
 export type VenueAnchor = { id: string; lat: number; lng: number };
@@ -32,31 +33,23 @@ export function notesNearPoint(
  */
 export function partitionNotesByVenue(
   notes: MapNoteRow[],
-  venues: VenueAnchor[],
+  venues: readonly VenueAnchor[],
   radiusMeters: number
 ): { anchored: Map<string, MapNoteRow[]>; floating: MapNoteRow[] } {
   const anchored = new Map<string, MapNoteRow[]>();
   const floating: MapNoteRow[] = [];
+  // Grid lookup, not a scan of every venue: a venue read now returns thousands.
+  const index = venueIndexFor(venues);
 
   for (const note of notes) {
-    let nearestId: string | null = null;
-    let nearestDistance = Infinity;
-
-    for (const venue of venues) {
-      const d = haversineDistanceMeters(venue.lat, venue.lng, note.lat, note.lng);
-      if (d <= radiusMeters && d < nearestDistance) {
-        nearestDistance = d;
-        nearestId = venue.id;
-      }
-    }
-
-    if (nearestId === null) {
+    const nearest = index.nearestWithin(note.lat, note.lng, radiusMeters);
+    if (nearest === null) {
       floating.push(note);
       continue;
     }
-    const list = anchored.get(nearestId) ?? [];
+    const list = anchored.get(nearest.id) ?? [];
     list.push(note);
-    anchored.set(nearestId, list);
+    anchored.set(nearest.id, list);
   }
 
   return { anchored, floating };

@@ -7,7 +7,7 @@
  *
  * They are deliberately NOT the same list:
  *
- *  - MAP selects up to 8000 rows for the venue layer, so it stays lean. Never
+ *  - MAP reads thousands of rows for the venue layer, so it stays lean. Never
  *    add a jsonb column here — `tags`, `photos` and `google_details` would
  *    multiply the payload across every pin in the viewport.
  *  - DETAIL reads exactly one row for the venue modal, so it can afford the
@@ -51,7 +51,7 @@ const OSM_VENUE_DETAIL_COLUMNS = [
   "enrichment_source",
 ] as const;
 
-/** Map/pin reads (bbox, up to 8000 rows). Keep this list free of jsonb. */
+/** Map/pin reads (thousands of rows; the legacy table read). Keep this list free of jsonb. */
 export const OSM_VENUE_MAP_SELECT = OSM_VENUE_MAP_COLUMNS.join(", ");
 
 /** Single-venue reads for the details modal. */
