@@ -131,8 +131,8 @@ describe("venueAccessTier — verdict fields stay consistent", () => {
 // ---------------------------------------------------------------------------
 // Parity: the PostgREST pre-filter must never hide more than the classifier.
 //
-// `fetchSportsVenuesFromDb` applies VENUE_ACCESS_POSTGREST_FILTERS server-side so the 8000-row
-// cap is not spent on rows we are about to discard. That is an optimization; `venueAccessTier`
+// `fetchSportsVenuesFromDb`'s legacy table read applies VENUE_ACCESS_POSTGREST_FILTERS
+// server-side so its 1,000-row cap is not spent on rows we are about to discard. That is an optimization; `venueAccessTier`
 // is the rule. If the filter ever excluded a row the classifier would keep, venues would vanish
 // with no visible cause — the exact failure mode that once made a dead pipeline report
 // "no venues here".
@@ -219,7 +219,7 @@ describe("VENUE_ACCESS_POSTGREST_FILTERS", () => {
 
   it("does the bulk of the work — excludes every row the classifier hides", () => {
     // Not a correctness requirement (the per-row guard is the backstop), but if this ever
-    // regresses the 8000-row cap silently starts truncating real venues again.
+    // regresses the legacy read's 1,000-row cap silently starts truncating real venues again.
     const leaks = allFixtures().filter(
       (v) =>
         !venueAccessTier(v).canRender &&

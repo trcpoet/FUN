@@ -1,5 +1,16 @@
 # Schema changelog
 
+## 2026-12-11 — Every venue within the radius, not the nearest 1,000
+
+`20261211120000_venues_near_uncapped.sql`.
+
+The map, its sport filter and Popular Venues only ever saw the nearest 1,000 venues: PostgREST
+cuts every set-returning response at 1,000 rows, on every Supabase plan, and a 25 km circle
+holds 4,000–8,000 in a dense city. `get_venues_near` returns the whole circle (or a ring
+further out) as one json document, which that cap does not apply to, in 30–60 ms. A partial
+index over only the venues anyone can be shown keeps the densest areas fast. Additive;
+`get_venues_in_bbox` stays for older clients. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — A venue keeps its recent notes
 
 `20261211110000_venue_note_history.sql`.

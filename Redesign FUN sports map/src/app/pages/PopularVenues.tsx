@@ -7,11 +7,11 @@ import { useGoBack } from "../../hooks/useGoBack";
 import { cachedAsync, cachePeek } from "../../lib/requestCache";
 import { FEED_TTL_MS, venuesKey } from "../../lib/feedQueries";
 import { useAuth } from "../contexts/AuthContext";
-import { bboxFromCenterRadius, fetchSportsVenuesFromDb } from "../lib/sportsVenues";
+import { fetchSportsVenuesFromDb } from "../lib/sportsVenues";
 import { rankHotPickVenues, pickActiveVenues, type HotPickVenue } from "../lib/hotPicks";
 import { partitionGamesByVenue } from "../lib/venueActivity";
 import { VENUE_GAME_LIST_RADIUS_METERS } from "../map/mapConfig";
-import { fetchSavedVenueIds, getGamesNearby, toggleSavedVenue } from "../../lib/api";
+import { fetchMySavedVenues, getGamesNearby, toggleSavedVenue } from "../../lib/api";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
 import { primaryVenueSportSuffix } from "../lib/venueSportIcon";
 import { SPORTS_CATALOG } from "../../lib/sportsCatalog";
@@ -22,8 +22,17 @@ import { TogglePill } from "../components/cards/Pill";
 import { venuePagePath } from "../../lib/venuePath";
 import { prefetchChunk } from "../../lib/staleChunk";
 
+/**
+ * The page opens on every venue within 25 km — all of them, since the read stopped
+ * stopping at 1,000 — and "Look further" adds one 25 km ring per tap, up to 100 km.
+ *
+ * A tap, not a scroll: the sport groups are collapsed to a few cards each, so the bottom
+ * of the page comes up almost at once, and widening on sight downloaded thousands of
+ * venues 25–50 km away that nobody had asked about.
+ */
 const START_RADIUS_KM = 25;
 const RADIUS_STEP_KM = 25;
+const MAX_RADIUS_KM = 100;
 
 /**
  * Live headlines count down in MM:SS, so the page ticks every second. Cards below the
@@ -90,6 +99,8 @@ export default function PopularVenues() {
   const userId = user?.id ?? null;
   const goBack = useGoBack("/feed");
   const [radiusKm, setRadiusKm] = useState(START_RADIUS_KM);
+  /** Where the current list was centred: a ring only extends a list around the same point. */
+  const centerKey = coords ? `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}` : null;
   // The first ring's ranking from last time, if there is one: a revisit opens on the
   // grid while it refreshes, rather than on placeholders.
   const [venues, setVenues] = useState<HotPickVenue[]>(
@@ -105,19 +116,20 @@ export default function PopularVenues() {
   );
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const prevCountRef = useRef(0);
   /**
-   * State rather than a ref, so the observer below attaches when the sentinel first
-   * renders. It only renders once there are venues; with a ref, the effect ran on
-   * mount — during the skeleton — found nothing, and never ran again, so scrolling
-   * to the bottom never widened the search.
+   * The list as it stood at the last settled radius, and where it was centred. A ring
+   * request extends exactly this — it downloads only the new ground.
    */
-  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  const listRef = useRef<{ centerKey: string | null; radiusKm: number; venues: HotPickVenue[] }>({
+    centerKey: null,
+    radiusKm: 0,
+    venues: [],
+  });
 
   /** Which sport the grid shows — "all" for every sport, grouped. */
   const [filter, setFilter] = useState<string>("all");
-  /** Groups opened past their preview, under "all". */
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  /** Cards shown per group past its preview, under "all". */
+  const [expanded, setExpanded] = useState<Map<string, number>>(new Map());
   /** How many cards the single-sport grid shows. */
   const [filteredShown, setFilteredShown] = useState(FILTERED_PAGE);
   /** Venues the member has saved; null until known, so a bookmark never flickers. */
@@ -148,47 +160,79 @@ export default function PopularVenues() {
     };
   }, [coords?.lat, coords?.lng]);
 
-  // Fetch (and re-rank) every time the search radius grows.
+  // A new place starts again from the first ring: a ring only extends a list around its centre.
+  useEffect(() => {
+    setRadiusKm(START_RADIUS_KM);
+    setReachedEnd(false);
+  }, [centerKey]);
+
+  // The first circle on arrival, then one more ring per "Look further".
   useEffect(() => {
     if (!coords) return;
+    const prev = listRef.current;
+    const extending = radiusKm > START_RADIUS_KM;
+    // Wait for the reset above rather than extend a list centred somewhere else, or one
+    // that has not reached the ring below this one yet.
+    if (extending && (prev.centerKey !== centerKey || prev.radiusKm !== radiusKm - RADIUS_STEP_KM)) return;
+    const before = extending ? prev.venues : [];
     let cancelled = false;
     setLoading(true);
-    const bbox = bboxFromCenterRadius(coords.lat, coords.lng, radiusKm);
 
     // Games are advisory: if the RPC fails the page still renders as a place directory, which
     // is the whole point of having place quality as the always-on layer. Venues are not: a
     // failed read throws, so it is never cached as "nothing here".
     void cachedAsync(venuesKey(userId, coords, radiusKm), FEED_TTL_MS, async () => {
       const [outcome, gamesResult] = await Promise.all([
-        fetchSportsVenuesFromDb(bbox),
+        // Every venue in the circle — or, past the first, only the new ring.
+        fetchSportsVenuesFromDb({
+          lat: coords.lat,
+          lng: coords.lng,
+          radiusKm,
+          minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
+        }),
         getGamesNearby(coords.lat, coords.lng, radiusKm).catch(() => ({ data: null, error: null })),
       ]);
       // "empty" and "uncached" are answers (nothing imported here yet); "unavailable" is not.
       if (outcome.status === "unavailable") throw new Error(outcome.error);
-      const ranked = rankHotPickVenues(outcome.status === "ok" ? outcome.geojson : null, { center: coords });
+      const ring = rankHotPickVenues(outcome.status === "ok" ? outcome.geojson : null, { center: coords });
 
+      // A ring lies wholly outside the list it extends, so appending keeps nearest-first.
+      const known = new Set(before.map((v) => v.id));
+      const merged = [
+        ...before.map((v) => (v.games.length ? { ...v, games: [] } : v)),
+        ...ring.filter((v) => !known.has(v.id)),
+      ];
+
+      // Over the whole list, not just the ring: a game is attached once, to its nearest venue.
       // Same 120 m discovery radius the venue panel lists games at — not the tighter 42 m
       // absorb radius, which is about pins covering each other on the map.
       const { anchored } = partitionGamesByVenue(
         gamesResult?.data ?? [],
-        ranked,
+        merged,
         VENUE_GAME_LIST_RADIUS_METERS,
         Date.now(),
       );
-      return ranked.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v));
+      return merged.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v));
     })
       .then((withGames) => {
         if (cancelled) return;
-        // No growth after widening the radius => we've exhausted the area.
-        if (radiusKm > START_RADIUS_KM && withGames.length <= prevCountRef.current) {
-          setReachedEnd(true);
-        }
-        prevCountRef.current = withGames.length;
+        listRef.current = { centerKey, radiusKm, venues: withGames };
+        // The end is an empty ring — never "the count stopped growing", which the old
+        // 1,000-row cap made happen in every dense area — or the furthest ring there is.
+        if (extending && withGames.length <= before.length) setReachedEnd(true);
+        if (radiusKm >= MAX_RADIUS_KM) setReachedEnd(true);
         setVenues(withGames);
         setLoadFailed(false);
       })
       .catch(() => {
-        if (!cancelled) setLoadFailed(true);
+        if (cancelled) return;
+        if (extending) {
+          // The list on screen is still right; step back so the next tap retries this ring.
+          setRadiusKm(radiusKm - RADIUS_STEP_KM);
+          toast.error("Couldn't look further", { description: "Check your connection and try again." });
+          return;
+        }
+        setLoadFailed(true);
       })
       .finally(() => {
         if (cancelled) return;
@@ -198,20 +242,20 @@ export default function PopularVenues() {
     return () => {
       cancelled = true;
     };
-  }, [coords?.lat, coords?.lng, radiusKm, userId, retryNonce]);
+  }, [coords?.lat, coords?.lng, centerKey, radiusKm, userId, retryNonce]);
 
-  // Which of these the member has saved: one read for the whole list, again when it grows.
-  const venueIdsKey = useMemo(() => venues.map((v) => v.id).join(","), [venues]);
+  // Which venues the member has saved: their own list, once — a member saves a handful, while
+  // the page lists thousands, so sending every id on the page to ask about each was backwards.
   useEffect(() => {
-    if (!userId || venues.length === 0) return;
+    if (!userId) return;
     let cancelled = false;
-    void fetchSavedVenueIds(venues.map((v) => v.id)).then((ids) => {
-      if (!cancelled) setSavedIds(ids);
+    void fetchMySavedVenues(500).then(({ data }) => {
+      if (!cancelled) setSavedIds(new Set(data.map((r) => r.venue_id)));
     });
     return () => {
       cancelled = true;
     };
-  }, [userId, venueIdsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const savingRef = useRef<Set<string>>(new Set());
   const toggleSave = useCallback(async (venueId: string) => {
@@ -238,26 +282,10 @@ export default function PopularVenues() {
     if (error) toast.error("Couldn't save that", { description: error.message });
   }, []);
 
-  // Keep state readable from the (stable) observer callback.
-  const stateRef = useRef({ loading, reachedEnd });
-  stateRef.current = { loading, reachedEnd };
-  const loadMore = useCallback(() => {
-    if (stateRef.current.loading || stateRef.current.reachedEnd) return;
-    setRadiusKm((r) => r + RADIUS_STEP_KM);
-  }, []);
-
-  useEffect(() => {
-    const el = sentinel;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) loadMore();
-      },
-      { rootMargin: "400px" },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [sentinel, loadMore]);
+  const lookFurther = () => {
+    if (loading || reachedEnd) return;
+    setRadiusKm((r) => Math.min(r + RADIUS_STEP_KM, MAX_RADIUS_KM));
+  };
 
   // A card opens the venue's own page — what is there, who plays, when — rather than
   // dropping you on the map; the page has "Show on map" for that.
@@ -396,7 +424,7 @@ export default function PopularVenues() {
             </EventGridSection>
           ) : (
             groups.map((g) => {
-              const shown = expanded.has(g.key) ? g.venues : g.venues.slice(0, GROUP_PREVIEW_COUNT);
+              const shown = g.venues.slice(0, expanded.get(g.key) ?? GROUP_PREVIEW_COUNT);
               return (
                 <EventGridSection
                   key={g.key}
@@ -422,9 +450,13 @@ export default function PopularVenues() {
                     ))}
                   </ul>
                   {g.venues.length > shown.length ? (
+                    // A page at a time, like the single-sport grid: with every venue in range
+                    // loaded, a group can hold a thousand cards.
                     <ShowMore
-                      label={`Show all ${g.venues.length}`}
-                      onClick={() => setExpanded((prev) => new Set(prev).add(g.key))}
+                      label={`Show ${Math.min(FILTERED_PAGE, g.venues.length - shown.length)} more of ${g.venues.length}`}
+                      onClick={() =>
+                        setExpanded((prev) => new Map(prev).set(g.key, shown.length + FILTERED_PAGE))
+                      }
                     />
                   ) : null}
                 </EventGridSection>
@@ -432,12 +464,19 @@ export default function PopularVenues() {
             })
           )}
 
-          <div ref={setSentinel} className="flex items-center justify-center py-4">
+          <div className="flex items-center justify-center py-4">
             {loading ? (
               <Loader2 className="size-5 animate-spin text-primary" aria-label="Loading more venues" />
             ) : reachedEnd ? (
-              <span className="font-mono text-xs tracking-tight text-slate-400">That&apos;s everything nearby</span>
-            ) : null}
+              <span className="font-mono text-xs tracking-tight text-slate-400">
+                That&apos;s everything within {radiusKm} km
+              </span>
+            ) : (
+              <ShowMore
+                label={`Look further — up to ${Math.min(radiusKm + RADIUS_STEP_KM, MAX_RADIUS_KM)} km`}
+                onClick={lookFurther}
+              />
+            )}
           </div>
         </div>
       )}

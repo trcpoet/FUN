@@ -31,7 +31,7 @@ export function venueSelectionFromProperties(
   > & {
     /**
      * Deliberately not part of SportsVenueProperties: `tags` is jsonb and the
-     * map path selects up to 8000 rows, so it only ever arrives on the
+     * map path reads thousands of rows, so it only ever arrives on the
      * single-row DB read (venueSelectionFromDbRow).
      */
     tags?: VenueTagBag;

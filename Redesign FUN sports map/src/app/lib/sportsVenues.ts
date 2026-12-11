@@ -41,17 +41,35 @@ import { venueAccessTier, VENUE_ACCESS_POSTGREST_FILTERS } from "./venueAccess";
 import { isMissingRpc } from "../../lib/rpcErrors";
 
 /**
- * Rows to ask for per venue read.
+ * Rows the LEGACY reads ask for — `get_venues_in_bbox` and the table read, used only when
+ * `get_venues_near` is not deployed yet.
  *
- * Not a tuning knob — PostgREST enforces `db-max-rows = 1000` on this project, verified against
- * production (`?limit=5000` and `?limit=1500` both return exactly 1000). Asking for the 8000 the
- * code used to request only made the ceiling invisible: the map has always been seeing 1000
- * venues, and the reason that was a *bug* rather than a limit is that the old read ordered by
- * `id`, so those 1000 were an arbitrary geographic sample rather than the nearest ones.
+ * Both return a set of rows, and PostgREST cuts every set-returning response at
+ * `db-max-rows = 1000` on this project (on every Supabase plan). A 25 km circle around
+ * Grapevine holds ~4,000 eligible venues and one around LA ~7,800, so those reads only ever
+ * saw the nearest 1,000. `get_venues_near` returns one JSON document instead, which the cap
+ * does not apply to; its own ceiling is 20,000.
  */
-const VENUE_READ_LIMIT = 1000;
+const LEGACY_VENUE_READ_LIMIT = 1000;
 
 export type { SportsVenueProperties, SportsVenueFeature, SportsVenueGeoJSON } from "./sportsVenueTypes";
+
+/** A box of ground, edges in degrees. */
+export type VenueBox = { minLng: number; minLat: number; maxLng: number; maxLat: number };
+
+/**
+ * A circle of ground — or, with `minRadiusKm`, the ring between two circles, so a list that
+ * looks further out downloads only the new ground. A ring is (minRadiusKm, radiusKm]: a venue
+ * exactly on the inner edge belongs to the inner circle, never to both.
+ */
+export type VenueCircle = { lat: number; lng: number; radiusKm: number; minRadiusKm?: number };
+
+/** What a venue read covers. Box callers get exactly the box; circle callers a true circle. */
+export type VenueArea = VenueBox | VenueCircle;
+
+function isCircle(area: VenueArea): area is VenueCircle {
+  return "radiusKm" in area;
+}
 
 /**
  * Result of a venue read.
@@ -61,12 +79,118 @@ export type { SportsVenueProperties, SportsVenueFeature, SportsVenueGeoJSON } fr
  * is nothing here"), `uncached` is the absence of one ("nobody has imported this area").
  * Collapsing them is what made Los Angeles show no venues indefinitely — and telling them
  * apart by row count alone is not possible, hence `public.venue_coverage`.
+ *
+ * `truncated` on `ok`: the server matched more venues than it returned. With
+ * `get_venues_near` that takes over 20,000 in one area, which no imported city comes near;
+ * on the legacy reads it means the 1,000-row cap was hit.
  */
 export type VenueDbOutcome =
-  | { status: "ok"; geojson: SportsVenueGeoJSON }
+  | { status: "ok"; geojson: SportsVenueGeoJSON; truncated: boolean }
   | { status: "empty" }
   | { status: "uncached" }
   | { status: "unavailable"; error: string };
+
+/** The columns of a map venue row — what `get_venues_near` sends, plus the two halves of `id`. */
+export type VenueMapRow = Pick<
+  OsmSportsVenueRow,
+  "id" | "lat" | "lng" | "name" | "sport" | "leisure" | "osm_type" | "osm_id" | "access"
+>;
+
+const OSM_ID_PATTERN = /^(node|way|relation)\/(\d+)$/;
+
+function optionalText(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * Turn `get_venues_near`'s document into rows.
+ *
+ * It sends row tuples under a declared column list rather than an array of objects, so no
+ * key is repeated per venue — well under half the bytes for thousands of venues. Columns are
+ * looked up by name, so the server can add one without breaking an older client.
+ * `osm_type` and `osm_id` are not sent: `id` is always "<osm_type>/<osm_id>", so they are
+ * split back out here.
+ *
+ * Returns null for a document that is not this shape at all — that is a broken read, not an
+ * empty area, and must not be cached as "nothing here". A malformed tuple is skipped.
+ */
+export function decodeVenueColumns(doc: unknown): { rows: VenueMapRow[]; total: number } | null {
+  if (!doc || typeof doc !== "object") return null;
+  const { columns, rows, total } = doc as { columns?: unknown; rows?: unknown; total?: unknown };
+  if (!Array.isArray(columns) || !Array.isArray(rows)) return null;
+
+  const at = (name: string) => columns.indexOf(name);
+  const iId = at("id");
+  const iLat = at("lat");
+  const iLng = at("lng");
+  if (iId < 0 || iLat < 0 || iLng < 0) return null;
+  const iName = at("name");
+  const iSport = at("sport");
+  const iLeisure = at("leisure");
+  const iAccess = at("access");
+  const iOsmType = at("osm_type");
+  const iOsmId = at("osm_id");
+
+  const out: VenueMapRow[] = [];
+  for (const tuple of rows) {
+    if (!Array.isArray(tuple)) continue;
+    const id = tuple[iId];
+    const lat = Number(tuple[iLat]);
+    const lng = Number(tuple[iLng]);
+    if (typeof id !== "string" || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const split = OSM_ID_PATTERN.exec(id);
+    const osmType = iOsmType >= 0 ? optionalText(tuple[iOsmType]) : (split?.[1] ?? null);
+    const osmId = iOsmId >= 0 ? Number(tuple[iOsmId]) : split ? Number(split[2]) : NaN;
+    if (!osmType || !Number.isFinite(osmId)) continue;
+    out.push({
+      id,
+      lat,
+      lng,
+      name: iName >= 0 ? optionalText(tuple[iName]) : null,
+      sport: iSport >= 0 ? optionalText(tuple[iSport]) : null,
+      leisure: iLeisure >= 0 ? optionalText(tuple[iLeisure]) : null,
+      access: iAccess >= 0 ? optionalText(tuple[iAccess]) : null,
+      osm_type: osmType,
+      osm_id: osmId,
+    });
+  }
+
+  const counted = Number(total);
+  return { rows: out, total: Number.isFinite(counted) ? Math.max(counted, out.length) : out.length };
+}
+
+/** Kilometres per degree of latitude — the constant `get_venues_near` uses, so edges agree. */
+const KM_PER_DEG = 111.32;
+
+/** The same equirectangular distance `get_venues_near` filters and orders by. */
+function approxDistanceKm(lat0: number, lng0: number, lat: number, lng: number): number {
+  const cosLat = Math.max(Math.cos((lat0 * Math.PI) / 180), 0.01);
+  return KM_PER_DEG * Math.hypot((lng - lng0) * cosLat, lat - lat0);
+}
+
+/**
+ * The circle a read asks the server for, and the box to clip its answer to.
+ *
+ * A box is read as the circle through its corners, then clipped back to the box — so box
+ * callers get exactly the ground they asked for, through the same uncapped read.
+ */
+function circleForArea(area: VenueArea): { circle: VenueCircle; clip: VenueBox | null } {
+  if (isCircle(area)) return { circle: area, clip: null };
+  const lat = (area.minLat + area.maxLat) / 2;
+  const lng = (area.minLng + area.maxLng) / 2;
+  const cornerKm = approxDistanceKm(lat, lng, area.maxLat, area.maxLng);
+  // A hair over the corner distance, so floating-point never trims a corner venue.
+  return { circle: { lat, lng, radiusKm: cornerKm * 1.001 + 0.001 }, clip: area };
+}
+
+/** The bbox a circle sits in — what the legacy reads and the coverage check work in. */
+function boxForArea(area: VenueArea): VenueBox {
+  return isCircle(area) ? bboxFromCenterRadius(area.lat, area.lng, area.radiusKm) : area;
+}
+
+function insideBox(box: VenueBox, lat: number, lng: number): boolean {
+  return lat >= box.minLat && lat <= box.maxLat && lng >= box.minLng && lng <= box.maxLng;
+}
 
 /** What a load produced, and what the map should tell the user about it. */
 export type VenueLoadResult = {
@@ -284,43 +408,58 @@ function warmVenueArea(centerLat: number, centerLng: number): void {
 /**
  * Read pre-synced venues from Supabase (fast).
  *
+ * Every venue in the area, not the nearest 1,000: `get_venues_near` answers with one JSON
+ * document, which PostgREST's row cap does not apply to (see `LEGACY_VENUE_READ_LIMIT`). A
+ * circle is a true circle; a box is read as the circle through its corners and clipped back.
+ *
  * Sport filtering goes through the shared `venueMatchesSelectedSports` predicate, the
  * same one the render path uses. It used to have a second, subtly different copy right
  * here (split on `;` only, no token normalization, bare pitches always dropped), so a
  * venue could pass one filter and fail the other depending on which layer you asked.
+ * It runs here, on the client — which is only correct because nothing was cut before it:
+ * filtering the nearest 1,000 of every sport is how "Tennis" used to miss most courts.
  */
 export async function fetchSportsVenuesFromDb(
-  bbox: { minLng: number; minLat: number; maxLng: number; maxLat: number },
+  area: VenueArea,
   options?: { signal?: AbortSignal; sportFilter?: string[] }
 ): Promise<VenueDbOutcome> {
   if (!supabase) return { status: "unavailable", error: "Supabase client not configured" };
   if (venuesDbReadSkipped()) return { status: "unavailable", error: "Venue table unavailable" };
   throwIfAborted(options?.signal);
+  const bbox = boxForArea(area);
+  const { circle, clip } = circleForArea(area);
   const { minLat, minLng, maxLat, maxLng } = bbox;
 
   // A PostgREST builder can only be awaited once, so the whole query is rebuilt per attempt.
 
-  /**
-   * Preferred read: nearest-first, ordered server-side.
-   *
-   * PostgREST caps every response at 1000 rows on this project, so whichever rows the database
-   * decides to hand back are the only ones that exist as far as the map is concerned. Ordering
-   * therefore has to happen before the cap, which a plain table read cannot express — `order=`
-   * only takes real columns and distance depends on where the viewer is.
-   */
-  const buildRpc = () => {
-    const query = supabase!.rpc("get_venues_in_bbox", {
-      p_min_lat: minLat,
-      p_min_lng: minLng,
-      p_max_lat: maxLat,
-      p_max_lng: maxLng,
-      p_limit: VENUE_READ_LIMIT,
+  /** Preferred read: every venue in the circle (or ring), nearest first, in one document. */
+  const buildNearRpc = () => {
+    const query = supabase!.rpc("get_venues_near", {
+      p_lat: circle.lat,
+      p_lng: circle.lng,
+      p_radius_km: circle.radiusKm,
+      p_min_radius_km: circle.minRadiusKm ?? 0,
     });
     return options?.signal ? query.abortSignal(options.signal) : query;
   };
 
   /**
-   * Fallback for a deployment that has not applied 20260812120000 yet.
+   * Fallback for a deployment that has not applied 20261211120000 yet: the nearest 1,000 in
+   * the bbox, ordered server-side so the cap trims the far edge rather than a random sample.
+   */
+  const buildBboxRpc = () => {
+    const query = supabase!.rpc("get_venues_in_bbox", {
+      p_min_lat: minLat,
+      p_min_lng: minLng,
+      p_max_lat: maxLat,
+      p_max_lng: maxLng,
+      p_limit: LEGACY_VENUE_READ_LIMIT,
+    });
+    return options?.signal ? query.abortSignal(options.signal) : query;
+  };
+
+  /**
+   * Last resort, for a deployment without 20260812120000 either.
    *
    * Returns the same shape and the same access filtering, just ordered by id — which is the old
    * behaviour, and still better than no venues at all.
@@ -336,7 +475,7 @@ export async function fetchSportsVenuesFromDb(
       .lte("lat", maxLat)
       .gte("lng", minLng)
       .lte("lng", maxLng)
-      .limit(VENUE_READ_LIMIT);
+      .limit(LEGACY_VENUE_READ_LIMIT);
 
     // Drop private and residential venues server-side, BEFORE the row cap applies. Over half
     // the table is unnamed backyard pools, so without this a dense suburb spends its whole row
@@ -357,9 +496,14 @@ export async function fetchSportsVenuesFromDb(
   // "empty", but a venue layer that gives up on the first blip still leaves the map bare.
   // Retries stop the moment the caller aborts — panning must not queue doomed requests.
   const shouldContinue = () => !options?.signal?.aborted;
-  let { data, error } = await retryTransient(buildRpc, { shouldContinue });
+  let legacy = false;
+  let { data, error } = await retryTransient(buildNearRpc, { shouldContinue });
   if (error && isMissingRpc(error)) {
-    ({ data, error } = await retryTransient(buildTableQuery, { shouldContinue }));
+    legacy = true;
+    ({ data, error } = await retryTransient(buildBboxRpc, { shouldContinue }));
+    if (error && isMissingRpc(error)) {
+      ({ data, error } = await retryTransient(buildTableQuery, { shouldContinue }));
+    }
   }
   throwIfAborted(options?.signal);
   if (error) {
@@ -373,8 +517,36 @@ export async function fetchSportsVenuesFromDb(
     return { status: "unavailable", error: message };
   }
 
+  let rows: unknown[];
+  let truncated: boolean;
+  if (legacy) {
+    const list: unknown[] = Array.isArray(data) ? data : [];
+    truncated = list.length >= LEGACY_VENUE_READ_LIMIT;
+    // The legacy reads answer for the bbox; trim that to the circle or ring that was asked for,
+    // so a caller sees the same ground whichever read served it.
+    rows = isCircle(area)
+      ? list.filter((row) => {
+          const { lat, lng } = row as { lat: number; lng: number };
+          const d = approxDistanceKm(area.lat, area.lng, lat, lng);
+          return d <= area.radiusKm && (!area.minRadiusKm || d > area.minRadiusKm);
+        })
+      : list;
+  } else {
+    const decoded = decodeVenueColumns(data);
+    if (!decoded) {
+      // Not "nothing here": a document we cannot read must never be cached as an empty area.
+      console.warn("[FUN] venue DB read returned an unexpected shape");
+      return { status: "unavailable", error: "Venue read returned an unexpected shape" };
+    }
+    truncated = decoded.total > decoded.rows.length;
+    if (truncated) {
+      console.warn(`[FUN] venue read truncated: ${decoded.rows.length} of ${decoded.total} venues`);
+    }
+    rows = clip ? decoded.rows.filter((r) => insideBox(clip, r.lat, r.lng)) : decoded.rows;
+  }
+
   // No rows is the ambiguous case, and the only one worth a coverage lookup.
-  if (!data?.length) {
+  if (!rows.length) {
     const covered = await isAreaCovered(bbox, options?.signal);
     throwIfAborted(options?.signal);
     return covered ? { status: "empty" } : { status: "uncached" };
@@ -383,9 +555,10 @@ export async function fetchSportsVenuesFromDb(
   const sportFilter = options?.sportFilter ?? [];
 
   const features: SportsVenueFeature[] = [];
-  for (const row of data) {
+  for (const row of rows) {
     throwIfAborted(options?.signal);
-    // Via unknown: the client is untyped, so PostgREST hands back a loose row shape.
+    // Via unknown: map rows carry only the columns the map draws with, and the legacy
+    // reads come back from an untyped client.
     const typed = row as unknown as OsmSportsVenueRow;
     if (!venueMatchesSelectedSports(typed.sport, sportFilter, typed.leisure)) continue;
     // Backstop for the query filter above, and the single source of truth for the tier. A row
@@ -400,7 +573,9 @@ export async function fetchSportsVenuesFromDb(
 
   // Rows existed but the filter removed them all — that is an empty *result*, not a
   // missing import, so it must not trigger a warm.
-  return features.length ? { status: "ok", geojson: { type: "FeatureCollection", features } } : { status: "empty" };
+  return features.length
+    ? { status: "ok", geojson: { type: "FeatureCollection", features }, truncated }
+    : { status: "empty" };
 }
 
 /**
@@ -462,8 +637,7 @@ export async function loadVenuesForArea(
     return cached;
   }
 
-  const bbox = bboxFromCenterRadius(centerLat, centerLng, radiusKm);
-  const outcome = await fetchSportsVenuesFromDb(bbox, options);
+  const outcome = await fetchSportsVenuesFromDb({ lat: centerLat, lng: centerLng, radiusKm }, options);
 
   /**
    * Only answers get cached.

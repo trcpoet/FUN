@@ -829,6 +829,28 @@ is done.
   it, and over `/rest/v1` a guest gets 200 from `get_guest_venue_note_history` and 42501 from
   `get_venue_note_history`.
 
+- **`20261211120000_venues_near_uncapped.sql` — ✅ APPLIED 2026-12-11.** Additive: a new function and an index, nothing dropped or changed.
+  `get_venues_near(p_lat, p_lng, p_radius_km, p_min_radius_km default 0, p_limit default
+  20000)` returns every venue in a true circle (or the ring above `p_min_radius_km`) as ONE
+  json document — `{total, radius_km, min_radius_km, columns, rows}`, row tuples, osm_type/osm_id
+  left to `id` — so PostgREST's `max_rows = 1000` does not apply. Same access rules,
+  `venue_overrides` and equirectangular distance as `get_venues_in_bbox`; its own ceiling is
+  20,000 (`total` counts before it). Granted to `anon, authenticated`; exposes no identity.
+  Also `osm_sports_venues_listable_lat_lng_idx`: `(lat, lng)` over only the rows that pass both
+  access rules (half the table is unnamed backyard pools), which both venue reads use.
+  `get_venues_in_bbox` is untouched, so the deployed client keeps working; the new client
+  falls back to it if this file is missing.
+
+  Rehearsed on production in a rolled-back transaction, as `anon`: Grapevine 25 km 3,959
+  venues in 31 ms (305 KB before gzip), Houston 4,645 in 37 ms, LA Westside 7,794 in 62 ms; the
+  Grapevine 25–50 km ring 5,768, which with the 25 km circle makes exactly the 9,727 of the
+  50 km circle; an empty area returns `total: 0` and `rows: []`. Before the index the LA scan
+  alone took 175–500 ms (20,514 of 29,768 rows filtered out one by one); with it, 4–10 ms.
+  After applying: the function, its grants (`anon`, `authenticated` EXECUTE only), the index
+  (valid) and the ledger row are in place; `get_venues_in_bbox` still answers (4,736 rows for
+  Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
+  Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

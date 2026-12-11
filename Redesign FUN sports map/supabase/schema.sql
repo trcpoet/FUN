@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-11T06:23:23.115Z
+-- Generated: 2026-12-11T06:34:15.879Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -1227,6 +1227,8 @@ CREATE INDEX IF NOT EXISTS notifications_user_id_idx ON public.notifications USI
 CREATE INDEX IF NOT EXISTS notifications_user_id_unread_idx ON public.notifications USING btree (user_id) WHERE (NOT is_read);
 
 CREATE INDEX IF NOT EXISTS osm_sports_venues_lat_lng_idx ON public.osm_sports_venues USING btree (lat, lng);
+
+CREATE INDEX IF NOT EXISTS osm_sports_venues_listable_lat_lng_idx ON public.osm_sports_venues USING btree (lat, lng) WHERE (COALESCE((lower(btrim(access)) <> ALL (ARRAY['private'::text, 'no'::text])), true) AND (NOT COALESCE(((lower(btrim(leisure)) = 'swimming_pool'::text) AND (btrim(COALESCE(name, ''::text)) = ''::text) AND ((access IS NULL) OR (lower(btrim(access)) <> ALL (ARRAY['yes'::text, 'public'::text, 'permissive'::text, 'customers'::text, 'members'::text, 'membership'::text, 'permit'::text])))), false)));
 
 CREATE INDEX IF NOT EXISTS profile_locations_location_geography_idx ON public.profile_locations USING gist (location_geography);
 
@@ -4795,6 +4797,93 @@ AS $function$
   order by p.d2;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision DEFAULT 0, p_limit integer DEFAULT 20000)
+ RETURNS json
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+  with params as (
+    select
+      p_lat as clat,
+      p_lng as clng,
+      greatest(0.05, least(coalesce(p_radius_km, 25), 100)) as r,
+      greatest(0, coalesce(p_min_radius_km, 0)) as r_min,
+      greatest(1, least(coalesce(p_limit, 20000), 20000)) as lim,
+      -- Clamped so a request near a pole stays finite instead of dividing by ~zero.
+      greatest(cos(radians(p_lat)), 0.01) as coslat
+  ),
+  hits as (
+    select
+      v.id, v.lat, v.lng, v.name, v.sport, v.leisure, v.access,
+      111.32 * sqrt(((v.lng - p.clng) * p.coslat) ^ 2 + (v.lat - p.clat) ^ 2) as d_km
+    from public.osm_sports_venues v, params p
+    -- The bbox around the circle is what reaches `osm_sports_venues_lat_lng_idx`.
+    where v.lat between p.clat - p.r / 111.32 and p.clat + p.r / 111.32
+      and v.lng between p.clng - p.r / (111.32 * p.coslat) and p.clng + p.r / (111.32 * p.coslat)
+      -- Rule 1: the venue says the public is not welcome. Trust it.
+      and coalesce(lower(btrim(v.access)) not in ('private', 'no'), true)
+      -- Rule 2: an unnamed pool claiming no access is somebody's back garden.
+      -- Both rules are copied verbatim from get_venues_in_bbox and match the partial index
+      -- above; change all three together, or the index silently stops applying.
+      and not coalesce(
+        lower(btrim(v.leisure)) = 'swimming_pool'
+        and btrim(coalesce(v.name, '')) = ''
+        and (
+          v.access is null
+          or lower(btrim(v.access)) not in
+               ('yes', 'public', 'permissive', 'customers', 'members', 'membership', 'permit')
+        ),
+        false
+      )
+  ),
+  kept as (
+    -- The window count runs before LIMIT, so `total` is everything in the circle or ring.
+    select h.*, count(*) over () as total
+    from hits h, params p
+    where h.d_km <= p.r
+      and (p.r_min = 0 or h.d_km > p.r_min)
+    order by h.d_km, h.id
+    limit (select lim from params)
+  ),
+  overrides as (
+    -- Members' agreed fixes (20261210110000). A handful of rows; one hash join.
+    select
+      vo.venue_id,
+      max(vo.value) filter (where vo.field = 'name')  as name,
+      max(vo.value) filter (where vo.field = 'sport') as sport
+    from public.venue_overrides vo
+    where vo.field in ('name', 'sport')
+    group by vo.venue_id
+  )
+  select json_build_object(
+    'total', coalesce((select max(k.total) from kept k), 0),
+    'radius_km', (select r from params),
+    'min_radius_km', (select r_min from params),
+    'columns', json_build_array('id', 'lat', 'lng', 'name', 'sport', 'leisure', 'access'),
+    'rows', coalesce(
+      (
+        select json_agg(
+          json_build_array(
+            k.id,
+            -- Six decimals is ~0.1 m: plenty for a pin, and half the digits of a double.
+            round(k.lat::numeric, 6),
+            round(k.lng::numeric, 6),
+            coalesce(o.name, k.name),
+            coalesce(o.sport, k.sport),
+            k.leisure,
+            k.access
+          )
+          order by k.d_km, k.id
+        )
+        from kept k
+        left join overrides o on o.venue_id = k.id
+      ),
+      '[]'::json
+    )
+  );
+$function$;
+
 CREATE OR REPLACE FUNCTION public.handle_new_user()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -7692,6 +7781,8 @@ comment on function public.get_unified_feed(p_lat double precision, p_lng double
 
 comment on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) is 'Venues inside a bbox, nearest-first from the bbox centre, private and residential excluded, name and sport preferring a value members agreed on (venue_overrides). Projection is deliberately the nine columns the map draws with — do not widen it.';
 
+comment on function public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision, p_limit integer) is 'Every venue within p_radius_km of a point (or in the ring above p_min_radius_km), nearest first, private and residential excluded, venue_overrides applied — as ONE json document, so PostgREST''s 1,000-row max_rows does not apply. Own ceiling: 20,000 rows; "total" counts before it. Columns are the ones the map draws with (osm_type/osm_id are the two halves of id); do not widen it: every column is multiplied by thousands of venues per read.';
+
 comment on function public.map_note_has_replied(p_note_id uuid, p_uid uuid) is 'Whether p_uid has replied to the note. SECURITY DEFINER so the map_notes read policy can ask without recursing into map_note_comments'' own policy.';
 
 comment on function public.map_note_history_window() is 'How long an ended public note posted at a venue stays in that venue''s recent history. Mirrored in src/lib/noteLifetime.ts (NOTE_HISTORY_DAYS).';
@@ -8817,6 +8908,14 @@ grant execute on function public.get_venues_in_bbox(p_min_lat double precision, 
 grant execute on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) to authenticated;
 
 grant execute on function public.get_venues_in_bbox(p_min_lat double precision, p_min_lng double precision, p_max_lat double precision, p_max_lng double precision, p_limit integer) to service_role;
+
+revoke all on function public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision, p_limit integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision, p_limit integer) to anon;
+
+grant execute on function public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision, p_limit integer) to authenticated;
+
+grant execute on function public.get_venues_near(p_lat double precision, p_lng double precision, p_radius_km double precision, p_min_radius_km double precision, p_limit integer) to service_role;
 
 revoke all on function public.handle_new_user() from public, anon, authenticated, service_role;
 

@@ -128,7 +128,7 @@ functions, grants). Regenerate it after applying anything:
 
 1. **Map Load**: User location → `useGeolocation` hook → parallel Supabase RPCs (`get_games_nearby`, `get_profiles_nearby`; a guest gets `get_guest_games_nearby` instead, chosen in `guestRpc.ts`, and no profiles)
 2. **Game Pins**: Sport glyphs rasterized on demand (`registerGameSportImages.ts`), clustered at low zoom, individual at high zoom
-3. **Venue Loading**: Read from the database only (`get_venues_in_bbox`, nearest first). A cache miss fires a non-blocking `/api/warm-venues` request that imports from Overpass server-side, and the map picks the rows up on its next read. Mapbox clusters the pins natively.
+3. **Venue Loading**: Read from the database only (`get_venues_near`: every venue in a true circle, nearest first, as one json document). A cache miss fires a non-blocking `/api/warm-venues` request that imports from Overpass server-side, and the map picks the rows up on its next read. Mapbox clusters the pins natively.
 4. **Chat Inboxes**: Prefetched on idle after sign-in so the messenger opens instantly
 5. **Messaging**: Game chat → Supabase Realtime on `game_messages` table; DMs use `dm_threads`/`dm_messages`
 6. **Shop**: `/shop` pages read the catalog through `shop_*` / `get_shop_*` RPCs (same for guests and
@@ -223,7 +223,12 @@ See `src/lib/api.ts` for the full list of functions (auth, games, profiles, stat
 FUN treats performance as a feature. Key patterns:
 
 - **RPC over Table Queries**: Complex aggregations/joins use Postgres functions, not direct SELECT
-- **Nearest First**: Venue reads are ordered by distance, so PostgREST's 1,000-row cap keeps the closest venues rather than an arbitrary sample
+- **No Row Cap on Venues**: PostgREST cuts every set-returning response at 1,000 rows (on every
+  Supabase plan), and a 25 km circle holds 4,000–8,000 venues in a dense city. So
+  `get_venues_near` returns ONE json document (row tuples under a column list), which the cap
+  does not apply to; its own ceiling is 20,000 and `total` says how many matched. A read that
+  must return many rows should do the same rather than return `setof`/`table`. Sport filtering
+  stays client-side, which is only correct because nothing is cut before it
 - **No Blocking on OSM**: The map never waits for Overpass; missing areas are imported in the background (`/api/warm-venues`)
 - **Let the Map Go Idle**: Nothing writes map style every frame. Animations run on a budget (`src/app/map/animationBudget.ts`) and stop when they settle, so an untouched map draws nothing
 - **Prefetching**: Chat inboxes prefetch on idle after sign-in; so do the feed's first lists
