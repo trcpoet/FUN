@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Hourglass, Loader2, MapPin, MessageCircle, Send, Trash2 } from "lucide-react";
+import { format, formatDistanceToNow } from "date-fns";
 import {
   Dialog,
   DialogContent,
@@ -26,7 +27,8 @@ import { MessageList } from "../chat/MessageList";
 import { noteCommentToChat } from "../chat/messageTypes";
 import { NoteCommentLikeButton } from "./NoteCommentLikeButton";
 import { useSharedNow } from "../../../hooks/useSharedNow";
-import { NOTE_LIFETIME_HOURS, isNoteExpired, noteTimeLeftLabel } from "../../../lib/noteLifetime";
+import { canExtendNote, isNoteExpired, noteEndsAtMs, noteLatestEndMs, noteTimeLeftLabel } from "../../../lib/noteLifetime";
+import { setMapNoteExpiry } from "../../../lib/api";
 
 /** `add_note_comment` slices the body at this length server-side (see api.ts). */
 const COMMENT_MAX = 2000;
@@ -46,6 +48,8 @@ type Props = {
   onCenterOnMap?: () => void;
   /** Called after a successful delete so the caller can drop the pin without a refetch. */
   onDeleted?: () => void;
+  /** The author ended the note or kept it up longer; `expiresAt` is its new end. */
+  onExpiryChanged?: (expiresAt: string) => void;
   /**
    * Signed out. The note itself is public and stays readable; the conversation
    * under it is between members, and so is the name on top of it.
@@ -62,6 +66,7 @@ export function NoteThreadDialog({
   currentUserId,
   onCenterOnMap,
   onDeleted,
+  onExpiryChanged,
   isGuest = false,
   onRequestSignIn,
 }: Props) {
@@ -76,6 +81,14 @@ export function NoteThreadDialog({
   const [error, setError] = useState<string | null>(null);
   const [authorName, setAuthorName] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  /** The end the author just set here, ahead of the caller's copy of the note. */
+  const [expiresAtOverride, setExpiresAtOverride] = useState<{ id: string; at: string } | null>(null);
+  /**
+   * The moment the author last changed the end. The shared clock ticks once a minute, so
+   * without this a note ended a second ago would still read "Disappears in 1 min".
+   */
+  const [changedAtMs, setChangedAtMs] = useState(0);
+  const [expiryBusy, setExpiryBusy] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const isOwner = Boolean(currentUserId && note.created_by && currentUserId === note.created_by);
@@ -135,10 +148,35 @@ export function NoteThreadDialog({
 
   const placeLabel = note.place_name?.trim() || "Pinned to this location";
   const createdLabel = noteCreatedLabel(note.created_at);
-  // Notes last 72 hours; say how long this one has, and stop replies once it's gone.
-  const nowMs = useSharedNow(60_000);
-  const timeLeftLabel = noteTimeLeftLabel(note.created_at, nowMs);
-  const expired = isNoteExpired(note.created_at, nowMs);
+  // Say how long the note has, let its author end it or keep it up, and go read-only once it ends.
+  const nowMs = Math.max(useSharedNow(60_000), changedAtMs);
+  const times = {
+    created_at: note.created_at,
+    expires_at: expiresAtOverride?.id === note.id ? expiresAtOverride.at : note.expires_at,
+  };
+  const timeLeftLabel = noteTimeLeftLabel(times, nowMs);
+  const expired = isNoteExpired(times, nowMs);
+  const endedAtMs = expired ? noteEndsAtMs(times) : null;
+  const latestEndMs = noteLatestEndMs(times);
+  const canExtend = isOwner && canExtendNote(times, nowMs);
+
+  const changeExpiry = async (hoursFromNow: number) => {
+    if (!isOwner || expiryBusy) return;
+    setExpiryBusy(true);
+    setError(null);
+    const { expiresAt, error: err } = await setMapNoteExpiry(note.id, hoursFromNow);
+    setExpiryBusy(false);
+    if (err || !expiresAt) {
+      setError(err?.message ?? "Couldn't change that. Try again.");
+      return;
+    }
+    setExpiresAtOverride({ id: note.id, at: expiresAt });
+    // "End now" is the server's now, which can be a moment ahead of this device's clock.
+    setChangedAtMs(hoursFromNow <= 0 ? Math.max(Date.now(), Date.parse(expiresAt) + 1) : Date.now());
+    onExpiryChanged?.(expiresAt);
+  };
+  /** Hours from now to the latest it may stay up (3 days after posting). */
+  const hoursToLatest = latestEndMs != null ? Math.max(0, (latestEndMs - Date.now()) / 3_600_000) : 0;
   const visibilityLabel = noteVisibilityLabel(note.visibility);
   const VisibilityIcon = noteVisibilityIcon(note.visibility);
 
@@ -273,10 +311,32 @@ export function NoteThreadDialog({
                 {createdLabel}
               </p>
               {timeLeftLabel ? (
-                <p className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
-                  <Hourglass className="size-3 shrink-0 text-primary/80" aria-hidden />
-                  {timeLeftLabel}
-                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                    <Hourglass className="size-3 shrink-0 text-primary/80" aria-hidden />
+                    {timeLeftLabel}
+                  </p>
+                  {isOwner && !expired ? (
+                    <button
+                      type="button"
+                      onClick={() => void changeExpiry(0)}
+                      disabled={expiryBusy}
+                      className="min-h-6 text-[11px] font-semibold text-slate-300 underline-offset-2 hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-50"
+                    >
+                      End now
+                    </button>
+                  ) : null}
+                  {canExtend && latestEndMs != null ? (
+                    <button
+                      type="button"
+                      onClick={() => void changeExpiry(hoursToLatest)}
+                      disabled={expiryBusy}
+                      className="min-h-6 text-[11px] font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-50"
+                    >
+                      {expired ? "Put it back up" : "Keep it up"} until {format(new Date(latestEndMs), "EEE h:mm a")}
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           </div>
@@ -293,6 +353,11 @@ export function NoteThreadDialog({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-3">
+          {expired ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-xs font-bold tabular-nums text-slate-300">
+              {note.like_count ?? 0} {note.like_count === 1 ? "like" : "likes"}
+            </span>
+          ) : (
           <LikeButton
             rowId={note.id}
             likeCount={note.like_count}
@@ -302,6 +367,7 @@ export function NoteThreadDialog({
             variant="chip"
             onError={setError}
           />
+          )}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-xs font-bold text-slate-300">
             <MessageCircle className="size-3.5" aria-hidden />
             <span className="tabular-nums">{commentCountLabel}</span>
@@ -402,8 +468,10 @@ export function NoteThreadDialog({
               Create an account to reply
             </button>
           ) : expired ? (
-            <p className="flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-slate-300">
-              This note is gone. Notes last {NOTE_LIFETIME_HOURS} hours.
+            <p className="flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3 text-center text-sm text-slate-300">
+              {endedAtMs != null
+                ? `This note ended ${formatDistanceToNow(new Date(endedAtMs), { addSuffix: true })}. It's read-only now.`
+                : "This note has ended. It's read-only now."}
             </p>
           ) : (
           <div className="flex items-end gap-2">

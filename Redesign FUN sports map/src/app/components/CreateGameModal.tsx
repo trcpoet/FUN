@@ -24,6 +24,8 @@ import {
   Minus,
   Plus,
   Move,
+  Hourglass,
+  History,
 } from "lucide-react";
 import { RangeSlider } from "./ui/RangeSlider";
 import {
@@ -59,6 +61,7 @@ import {
 import { cn } from "./ui/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
 import { Label } from "./ui/label";
+import { Switch } from "./ui/switch";
 import type { GameRow, MapNoteVisibility } from "../../lib/supabase";
 import { useSharedNow } from "../../hooks/useSharedNow";
 import { PlacePanel } from "./place/PlacePanel";
@@ -66,7 +69,12 @@ import { useIsNarrowViewport } from "../../hooks/useIsNarrowViewport";
 import { GameEventCard } from "./cards/GameEventCard";
 import { PosterImage } from "./cards/PosterImage";
 import { TogglePill } from "./cards/Pill";
-import { NOTE_LIFETIME_HOURS } from "../../lib/noteLifetime";
+import {
+  DEFAULT_NOTE_LIFETIME_HOURS,
+  NOTE_HISTORY_DAYS,
+  NOTE_LIFETIME_CHOICES,
+  type NoteLifetimeHours,
+} from "../../lib/noteLifetime";
 
 const MIN_SPOTS = 2;
 const MAX_SPOTS = 20;
@@ -120,6 +128,8 @@ export type CreateGameModalProps = {
    * works normally afterwards.
    */
   initialKind?: "game" | "note";
+  /** The venue the form was opened from: a note posted here joins its recent history once it ends. */
+  venueId?: string | null;
   /** "← Back to <venue>" when the form was opened from a venue's panel. */
   onBack?: () => void;
   backLabel?: string;
@@ -211,6 +221,7 @@ export function CreateGameModal({
   ensureSession,
   prefill = null,
   initialKind = "game",
+  venueId = null,
   onBack,
   backLabel,
   editGame = null,
@@ -267,6 +278,8 @@ export function CreateGameModal({
   const [showWarning, setShowWarning] = useState(false);
   const [noteBody, setNoteBody] = useState("");
   const [noteVisibility, setNoteVisibility] = useState<MapNoteVisibility>("public");
+  const [noteLifetime, setNoteLifetime] = useState<NoteLifetimeHours>(DEFAULT_NOTE_LIFETIME_HOURS);
+  const [noteKeepInHistory, setNoteKeepInHistory] = useState(true);
 
   /** The spot's name: prefilled (venue name or the address), editable, sent as the game's place. */
   const [spotName, setSpotName] = useState(locationLabel?.trim() ?? "");
@@ -338,6 +351,8 @@ export function CreateGameModal({
       setDurationDirty(prefill?.durationMinutes != null);
       setNoteBody("");
       setNoteVisibility("public");
+      setNoteLifetime(DEFAULT_NOTE_LIFETIME_HOURS);
+      setNoteKeepInHistory(true);
       spotNameEditedRef.current = false;
       setSpotName(locationLabel?.trim() ?? "");
     }
@@ -681,6 +696,9 @@ export function CreateGameModal({
       body: noteBody,
       visibility: noteVisibility,
       placeName: spotName.trim() || null,
+      lifetimeHours: noteLifetime,
+      venueId,
+      keepInHistory: noteKeepInHistory,
     });
     setLoading(false);
     if (err) {
@@ -885,7 +903,7 @@ export function CreateGameModal({
             <FormSection
               icon={AlignLeft}
               title="Note"
-              hint={`Nearby players see it in their feed and can reply. It disappears after ${NOTE_LIFETIME_HOURS} hours.`}
+              hint="Nearby players see it on the map and in their feed, and can reply."
             >
               <Textarea
                 value={noteBody}
@@ -906,6 +924,40 @@ export function CreateGameModal({
                 ))}
               </div>
             </FormSection>
+
+            <FormSection
+              icon={Hourglass}
+              title="Stays up for"
+              hint="Then it leaves the map and the feed. You can end it sooner or keep it up longer, up to 3 days."
+            >
+              <div className="flex flex-wrap gap-2" role="group" aria-label="How long the note stays up">
+                {NOTE_LIFETIME_CHOICES.map((c) => (
+                  <TogglePill key={c.hours} pressed={noteLifetime === c.hours} onClick={() => setNoteLifetime(c.hours)}>
+                    {c.label}
+                  </TogglePill>
+                ))}
+              </div>
+            </FormSection>
+
+            {/* Only a public note at a venue can join the place's history: a dropped pin may be someone's home. */}
+            {venueId && noteVisibility === "public" ? (
+              <FormSection icon={History} title="After it ends">
+                <div className="flex items-start justify-between gap-4 rounded-xl bg-surface-1 px-4 py-3">
+                  <Label htmlFor="note-keep-in-history" className="block cursor-pointer text-sm font-normal leading-relaxed text-slate-200">
+                    Keep it in {spotName.trim() || "this spot"}'s history for {NOTE_HISTORY_DAYS} days
+                    <span className="mt-0.5 block text-xs text-slate-400">
+                      People can read it there, without replies. Only you and anyone who replied see it after that.
+                    </span>
+                  </Label>
+                  <Switch
+                    id="note-keep-in-history"
+                    checked={noteKeepInHistory}
+                    onCheckedChange={setNoteKeepInHistory}
+                    className="mt-0.5 shrink-0"
+                  />
+                </div>
+              </FormSection>
+            ) : null}
           </>
         ) : (
           <>
