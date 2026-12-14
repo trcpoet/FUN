@@ -6,6 +6,12 @@ describe("gameFocusPath", () => {
     expect(gameFocusPath({ id: "g 1", lat: 40.7128, lng: -74.006 })).toBe("/?focusGameId=g%201&near=40.71280,-74.00600");
   });
 
+  it("keeps a non-public game's place out of the address", () => {
+    expect(gameFocusPath({ id: "g1", lat: 40.7, lng: -74, visibility: "friends_only" })).toBe("/?focusGameId=g1");
+    expect(gameFocusPath({ id: "g1", lat: 40.7, lng: -74, visibility: "invite_only" })).toBe("/?focusGameId=g1");
+    expect(gameFocusPath({ id: "g1", lat: 40.7, lng: -74, visibility: "public" })).toContain("&near=");
+  });
+
   it("leaves the place out when it isn't known", () => {
     expect(gameFocusPath({ id: "g1", lat: Number.NaN, lng: 2 })).toBe("/?focusGameId=g1");
   });

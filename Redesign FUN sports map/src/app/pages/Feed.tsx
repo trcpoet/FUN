@@ -987,7 +987,10 @@ export default function Feed() {
           <RailCard title="Games for you" action={{ label: "See all", onClick: () => navigate("/feed/games") }}>
             <GamesForYou
               games={suggested.data ?? EMPTY}
-              loading={suggested.loading || locating}
+              loading={suggested.loading || (locating && !coords)}
+              noLocation={unavailable}
+              error={suggested.error && !suggested.data ? friendlyRpcError(suggested.error, "suggested games") : null}
+              onRetry={suggested.refetch}
               onOpen={(id) => navigate(`/?focusGameId=${encodeURIComponent(id)}`)}
               onHost={() => navigate("/?host=1")}
             />

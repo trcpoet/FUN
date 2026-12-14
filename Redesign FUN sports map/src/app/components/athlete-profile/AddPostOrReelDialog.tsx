@@ -81,8 +81,15 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     croppedPixelsRef.current = null;
   }, []);
 
+  /**
+   * Which opening of the dialog this is. A submission started in one (then cancelled) must not
+   * reach into the next one: its late answers are ignored, whatever they say.
+   */
+  const sessionRef = useRef(0);
+
   useEffect(() => {
     if (!open) return;
+    sessionRef.current += 1;
     setFile(null);
     setPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -121,6 +128,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
       resetCropState();
       progressRef.current = null;
       setPublished(null);
+      sessionRef.current += 1;
     }
     onOpenChange(next);
   };
@@ -154,6 +162,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     setSaving(true);
     if (progressRef.current?.file !== file) progressRef.current = { file };
     const progress = progressRef.current;
+    const session = sessionRef.current;
+    const stale = () => sessionRef.current !== session;
     try {
       if (!progress.uploaded) {
         let uploadFile: File = file;
@@ -179,6 +189,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
 
         const folder = kind === "post" ? "posts" : "reels";
         const { url, path, error: upErr } = await uploadProfileFeedMedia(uploadFile, folder);
+        if (stale()) return;
         if (upErr || !url) throw new Error(upErr?.message ?? "Upload failed");
         progress.uploaded = {
           url,
@@ -199,6 +210,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
           body: text,
           visibility,
         });
+        if (stale()) return;
         if (feedErr) throw new Error("Couldn't post it to the feed. Try again — it won't upload twice.");
         progress.shared = true;
         setPublished({ text, visibility });
@@ -229,12 +241,14 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
         throw e;
       }
 
+      if (stale()) return;
       progressRef.current = null;
       handleOpenChange(false);
     } catch (e) {
+      if (stale()) return;
       setError(e instanceof Error ? e.message : "Could not save");
     } finally {
-      setSaving(false);
+      if (!stale()) setSaving(false);
     }
   };
 
