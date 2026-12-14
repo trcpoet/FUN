@@ -38,13 +38,15 @@ export function FeedComposer({
     const ok = await onPost(body);
     setBusy(false);
     if (!ok) return; // the draft stays, to try again
-    // Text typed while it was posting is a new draft: keep it, and keep the editor open.
-    let cleared = false;
-    setDraft((d) => {
-      cleared = d.trim() === body;
-      return cleared ? "" : d;
-    });
-    if (cleared) setOpen(false);
+    // Text typed while it was posting is a new draft: keep it, and keep the editor open. Read the
+    // textarea, not state (this closure's `draft` is from before the post) and not a value set
+    // inside a state updater, which React may only run at the next render. Closed meanwhile
+    // (Cancel): nothing new was typed.
+    const onScreen = areaRef.current ? areaRef.current.value : body;
+    if (onScreen.trim() === body) {
+      setDraft("");
+      setOpen(false);
+    }
   };
 
   const actions = [
