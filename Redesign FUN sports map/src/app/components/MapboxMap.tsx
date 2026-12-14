@@ -3087,7 +3087,13 @@ export function MapboxMap(props: MapboxMapProps) {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
     lastWipedSearchEpochRef.current = mapSearchEpoch;
+    // Forget the old area everywhere it is kept, not just on screen: the source-update effect
+    // repaints from `venueEnrichedRef` whenever notes or games change, so leaving it set would
+    // bring the old venues back before the new ones land. The epoch re-derives the anchors that
+    // notes and games attach to, now from nothing.
     venueClustersRef.current = [];
+    venueEnrichedRef.current = null;
+    setVenuePointsEpoch((e) => e + 1);
     // The tracker ranks what the map holds; it holds nothing now, until the new area arrives.
     onVenuesChangeRef.current?.({ type: "FeatureCollection", features: [] });
     if (venueGlLayersReady(map)) {
