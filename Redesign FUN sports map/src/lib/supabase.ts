@@ -201,6 +201,10 @@ export type FeedMediaPostRow = {
   authorName?: string | null;
   authorAvatarUrl?: string | null;
   authorIsPrivate?: boolean;
+  /** From `get_feed_page`: counts the card shows without asking again. */
+  engagement?: { likeCount: number; commentCount: number; likedByMe: boolean };
+  /** From `get_feed_page`: whether the viewer saved it. */
+  savedByMe?: boolean;
 };
 
 /** Row shape returned by the `get_my_note_inbox` RPC (notes I created or commented on). */

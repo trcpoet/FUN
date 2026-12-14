@@ -1,13 +1,15 @@
 import {
   fetchFeedMediaPosts,
+  fetchFeedPage,
   fetchLiveNearby,
   fetchLocalNews,
   fetchMyFollowedIds,
-  fetchProfileSummaries,
   fetchUnifiedFeed,
   getGamesNearby,
   getSimilarAthletes,
   getSuggestedGames,
+  type FeedPage,
+  type FeedScope,
   type LiveFeedItem,
   type LocalNewsItem,
   type SuggestedGameRow,
@@ -34,7 +36,7 @@ export const SUGGESTED_RADIUS_KM = 25;
 // What a cold start may paint before the network answers (see `persistUnder`).
 // Not `feed:following:` (a Set, which JSON cannot carry) or `feed:venues:` (large,
 // and re-ranked on every visit anyway).
-for (const prefix of ["feed:media:", "feed:unified:", "feed:live:", "feed:suggested:", "feed:games:", "feed:news:"]) {
+for (const prefix of ["feed:page:", "feed:media:", "feed:unified:", "feed:live:", "feed:suggested:", "feed:games:", "feed:news:"]) {
   persistUnder(prefix);
 }
 
@@ -105,18 +107,14 @@ export const feedQueries = {
     fetch: () => orThrow(getSuggestedGames({ lat: c.lat, lng: c.lng, radiusKm, limit: 12 })),
   }),
 
-  /** Names and pictures for the authors on screen, keyed by profile id (JSON-safe for the cache). */
-  authors: (ids: string[]): FeedQuery<Record<string, { name: string | null; avatarUrl: string | null }>> => {
-    const sorted = [...new Set(ids.filter(Boolean))].sort();
-    return {
-      key: `feed:authors:${sorted.join(",")}`,
-      fetch: async () => {
-        const r = await fetchProfileSummaries(sorted);
-        if (r.error) throw r.error;
-        return Object.fromEntries(r.data.map((p) => [p.id, { name: p.name, avatarUrl: p.avatarUrl }]));
-      },
-    };
-  },
+  /**
+   * The first page of a feed tab (`get_feed_page`): what a visit paints first, and what a cold
+   * start paints from storage. Later pages are fetched by the scroll, not cached.
+   */
+  page: (userId: string | null, c: Coords, scope: FeedScope): FeedQuery<FeedPage> => ({
+    key: `feed:page:${who(userId)}:${at(c)}:${scope}`,
+    fetch: () => orThrow(fetchFeedPage({ lat: c.lat, lng: c.lng, scope })),
+  }),
 
   nearbyGames: (userId: string | null, c: Coords, radiusKm: number): FeedQuery<GameRow[]> => ({
     key: `feed:games:${who(userId)}:${at(c)}:${radiusKm}`,
@@ -137,11 +135,10 @@ export function venuesKey(userId: string | null, c: Coords, radiusKm: number): s
  * than repeated.
  */
 export function prefetchFeed(userId: string | null, coords: Coords | null): void {
-  const queries: FeedQuery<unknown>[] = [feedQueries.media(userId)];
+  const queries: FeedQuery<unknown>[] = [];
   if (coords) {
     queries.push(
-      feedQueries.unified(userId, coords),
-      feedQueries.live(userId, coords),
+      feedQueries.page(userId, coords, "for_you"),
       feedQueries.suggested(userId, coords, SUGGESTED_RADIUS_KM),
     );
   }

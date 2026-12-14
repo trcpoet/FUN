@@ -24,10 +24,9 @@ import {
   joinGame,
   leaveGame,
   upsertMyStatus,
-  mergeGlobalNetworkChronological,
+  toggleFeedSave,
   type GlobalNetworkItem,
   type LocalNewsItem,
-  type UnifiedFeedItem,
 } from "../../lib/api";
 import {
   FEED_TTL_MS,
@@ -39,7 +38,6 @@ import { prefetchChunk } from "../../lib/staleChunk";
 import { prefetchPublicProfile } from "../../lib/profileQueries";
 import { useQuery } from "../../hooks/useCachedQuery";
 import { useNoteExpiryClock } from "../../hooks/useNoteExpiryClock";
-import { withoutExpiredFeedNotes } from "../../lib/noteLifetime";
 import type { GameRow } from "../../lib/supabase";
 import { AVAILABILITY_OPTIONS } from "../../lib/athleteProfile";
 import {
@@ -54,7 +52,10 @@ import { glassMessengerPage } from "../styles/glass";
 import { FeedPost } from "../components/feed/FeedPost";
 import { FeedComposer } from "../components/feed/FeedComposer";
 import { GamesForYou, NearbyCard, PlayersLikeYou, RailCard } from "../components/feed/FeedRail";
-import { authorIdsFor, feedPostAuthor, feedPostVerb } from "../lib/feedAuthors";
+import { feedPostAuthor, feedPostVerb, feedSaveTarget } from "../lib/feedAuthors";
+import { useInfiniteFeed } from "../../hooks/useInfiniteFeed";
+import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
+import { isNoteExpired } from "../../lib/noteLifetime";
 import { PageMapButton, PageMenuButton } from "../components/hud/PageHud";
 import { useAuth } from "../contexts/AuthContext";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
@@ -135,7 +136,6 @@ function globalNetworkRowKey(row: GlobalNetworkItem, index: number): string {
 }
 
 
-type FeedAuthors = Record<string, { name: string | null; avatarUrl: string | null }>;
 
 function postKindLabel(row: GlobalNetworkItem): string {
   if (row.type === "media") return row.variant === "reel" ? "Reel" : "Photo";
@@ -151,12 +151,14 @@ function renderGlobalNetworkItem(
     refreshFeeds: () => void;
     onJoinGame: (game: GameRow) => Promise<boolean>;
     onLeaveGame: (game: GameRow) => Promise<boolean>;
-    authors: FeedAuthors | null;
+    /** Photos and games: whether it is saved (after any tap here) and how to toggle it. */
+    saveFor: (row: GlobalNetworkItem) => { saved: boolean; onToggle: () => void } | undefined;
   },
 ): React.ReactNode {
   return (
     <FeedPost
-      author={feedPostAuthor(row, ctx.authors)}
+      author={feedPostAuthor(row)}
+      save={ctx.saveFor(row)}
       verb={feedPostVerb(row)}
       createdAt={row.item.created_at}
       kind={postKindLabel(row)}
@@ -274,20 +276,21 @@ export default function Feed() {
     are only for a first visit, and the map prefetches these same keys while it
     is idle, so even that is usually instant.
   */
-  const media = useQuery(feedQueries.media(userId), FEED_TTL_MS);
-  const unifiedQuery = useQuery(coords ? feedQueries.unified(userId, coords) : null, FEED_TTL_MS);
-  const live = useQuery(coords ? feedQueries.live(userId, coords) : null, FEED_TTL_MS);
-  const mediaPosts = media.data ?? EMPTY;
-  // A note leaves the feed when it ends, even one painted from cache.
-  const unifiedRaw = unifiedQuery.data ?? EMPTY;
-  const liveRaw = live.data ?? EMPTY;
-  const noteClockMs = useNoteExpiryClock([...unifiedRaw, ...liveRaw].filter((it) => it.kind === "note"));
-  const unified = withoutExpiredFeedNotes(unifiedRaw, noteClockMs);
-  const liveItems = withoutExpiredFeedNotes(liveRaw, noteClockMs);
-  /** Nothing to show yet: a fetch is out, or the position it needs is still coming. */
-  const unifiedLoading = coords ? unifiedQuery.loading : locating;
-  const liveLoading = coords ? live.loading : locating;
-  const refreshing = media.refreshing || unifiedQuery.refreshing || live.refreshing;
+  // One read per tab, a page at a time (`get_feed_page`): For you, Following, or Notes.
+  const feedScope = tab === "following" ? "following" : tab === "notes" ? "notes" : "for_you";
+  const feedOn = tab === "foryou" || tab === "following" || tab === "notes";
+  const feed = useInfiniteFeed(userId, coords ?? null, feedScope, feedOn);
+  // A note leaves the feed when it ends, even one painted from cache or held open for hours.
+  const noteClockMs = useNoteExpiryClock(
+    feed.items.flatMap((row) => (row.type === "unified" && row.item.kind === "note" ? [row.item] : [])),
+  );
+  const rows = useMemo(
+    () => feed.items.filter((row) => !(row.type === "unified" && row.item.kind === "note" && isNoteExpired(row.item, noteClockMs))),
+    [feed.items, noteClockMs],
+  );
+  /** Nothing to show yet: the first page is out, or the position it needs is still coming. */
+  const streamLoading = coords ? feed.loading : locating;
+  const refreshing = feed.refreshing;
 
   /** Deferred to the tabs that show them; most visits never open either. */
   // Players like you: the Similar view, and the rail / shelf beside For you.
@@ -376,19 +379,8 @@ export default function Feed() {
 
   /** Fetch again with the current rows left on screen — a refresh, never a skeleton. */
   const refreshFeeds = useCallback(() => {
-    media.refetch();
-    unifiedQuery.refetch();
-    live.refetch();
-  }, [media.refetch, unifiedQuery.refetch, live.refetch]);
-
-  /** Everything from the people you actually follow, newest first. */
-  const followingStream = useMemo(() => {
-    if (!followedIds || followedIds.size === 0) return [];
-    return mergeGlobalNetworkChronological(
-      unified.filter((it) => it.created_by != null && followedIds.has(it.created_by)),
-      mediaPosts.filter((m) => followedIds.has(m.user_id)),
-    );
-  }, [followedIds, unified, mediaPosts]);
+    feed.refetch();
+  }, [feed.refetch]);
 
   // The join/leave handlers are declared above this and must not close over
   // `refreshFeeds` directly — that would rebuild them on every feed change, and
@@ -397,33 +389,55 @@ export default function Feed() {
 
 
 
-  /**
-   * For you: everything you can see near you — games, notes, statuses, photos and reels —
-   * newest first. Explore and Feed were two halves of this (public only, then public + squad);
-   * the server already decides what each person may see, so one stream says it once.
-   */
-  const forYou = useMemo(() => mergeGlobalNetworkChronological(unified, mediaPosts), [unified, mediaPosts]);
-
-  const liveNotes = useMemo(() => liveItems.filter((it) => it.kind === "note"), [liveItems]);
-  const noteRows = useMemo<GlobalNetworkItem[]>(() => liveNotes.map((item) => ({ type: "unified", item })), [liveNotes]);
-
-  /** Names and pictures for everyone on screen, in one read (games, notes and statuses carry only an id). */
-  const authorIds = useMemo(
-    () => authorIdsFor(tab === "notes" ? noteRows : tab === "following" ? followingStream : forYou),
-    [tab, noteRows, followingStream, forYou],
+  /** Saves tapped on this visit, over what the rows said — the bookmark answers at once. */
+  const [saves, setSaves] = useState<Record<string, boolean>>({});
+  const toggleSave = useCallback(async (kind: "media" | "game", id: string, current: boolean) => {
+    const key = `${kind}:${id}`;
+    setSaves((s) => ({ ...s, [key]: !current }));
+    const { saved, error } = await toggleFeedSave(kind, id);
+    if (error) {
+      setSaves((s) => ({ ...s, [key]: current }));
+      toast.error("Couldn't save that", { description: error.message });
+      return;
+    }
+    setSaves((s) => ({ ...s, [key]: Boolean(saved) }));
+    if (saved) toast.success("Saved", { description: "It's in Saved, in the menu.", id: "feed-save" });
+  }, []);
+  const saveFor = useCallback(
+    (row: GlobalNetworkItem) => {
+      const target = feedSaveTarget(row);
+      if (!target) return undefined;
+      const key = `${target.kind}:${target.id}`;
+      const saved = saves[key] ?? target.saved;
+      return { saved, onToggle: () => void toggleSave(target.kind, target.id, saved) };
+    },
+    [saves, toggleSave],
   );
-  const authorsQuery = useQuery(authorIds.length > 0 ? feedQueries.authors(authorIds) : null, FEED_TTL_MS);
-  const authors = authorsQuery.data ?? null;
+
   const postCtx = {
     userId: user?.id,
     navigate,
     refreshFeeds,
     onJoinGame: handleJoinGame,
     onLeaveGame: handleLeaveGame,
-    authors,
+    saveFor,
   };
 
-  const globalStreamLoading = unifiedLoading || media.loading;
+  // The next page arrives before the reader reaches the end.
+  const moreRef = useLoadMoreSentinel(feed.loadMore, feed.hasMore && !feed.loadingMore, rows.length);
+  const moreFooter = feed.moreError ? (
+    <div className="flex justify-center py-4">
+      <button type="button" onClick={feed.retryMore} className="rounded-full bg-white/[0.06] px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/[0.1]">
+        Couldn&apos;t load more — try again
+      </button>
+    </div>
+  ) : feed.hasMore ? (
+    <div ref={moreRef} className="flex justify-center py-4" aria-hidden>
+      <Loader2 className="size-5 animate-spin text-primary/70" />
+    </div>
+  ) : rows.length > 0 ? (
+    <p className="py-6 text-center text-sm text-slate-500">You&apos;re all caught up.</p>
+  ) : null;
 
   /**
    * The pages one tap from here. Their code is lazy, and React Router holds the
@@ -579,9 +593,11 @@ export default function Feed() {
               />
             </div>
 
-            {globalStreamLoading ? (
+            {streamLoading && rows.length === 0 ? (
               <GlobalNetworkSkeleton />
-            ) : forYou.length === 0 ? (
+            ) : feed.error && rows.length === 0 ? (
+              <ErrorRetry message="Couldn't load the feed." onRetry={feed.refetch} />
+            ) : rows.length === 0 ? (
               <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
                 <p className="font-display text-base font-bold text-white">Nothing near you yet</p>
                 <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
@@ -590,7 +606,7 @@ export default function Feed() {
               </div>
             ) : (
               <ul className="space-y-6">
-                {forYou.map((row, i) => (
+                {rows.map((row, i) => (
                   <li key={globalNetworkRowKey(row, i)} className="space-y-6">
                     {renderGlobalNetworkItem(row, postCtx)}
                     {i === 2 ? (
@@ -619,6 +635,7 @@ export default function Feed() {
                 ))}
               </ul>
             )}
+            {moreFooter}
 
             <div className="lg:hidden">
               <LocalNewsSection
@@ -641,9 +658,9 @@ export default function Feed() {
               <div className="rounded-[24px] bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">
                 Turn on location to load nearby map notes.
               </div>
-            ) : !coords || liveLoading ? (
+            ) : !coords || (streamLoading && rows.length === 0) ? (
               <LiveSectionSkeleton />
-            ) : noteRows.length === 0 ? (
+            ) : rows.length === 0 ? (
               <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
                 <p className="font-display text-base font-bold text-white">No notes in range</p>
                 <button type="button" onClick={() => navigate("/?host=note")} className="mt-3 text-sm font-semibold text-primary hover:underline">
@@ -652,11 +669,12 @@ export default function Feed() {
               </div>
             ) : (
               <ul className="space-y-6">
-                {noteRows.map((row, i) => (
+                {rows.map((row, i) => (
                   <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
                 ))}
               </ul>
             )}
+            {moreFooter}
           </section>
         )}
 
@@ -758,17 +776,17 @@ export default function Feed() {
 
         {tab === "following" && (
           <section className="space-y-6">
-            {followedIds === null && following.error ? (
-              <ErrorRetry message="Couldn't load who you follow." onRetry={following.refetch} />
-            ) : followedIds === null || unifiedLoading || media.loading ? (
+            {feed.error && rows.length === 0 ? (
+              <ErrorRetry message="Couldn't load the people you follow." onRetry={feed.refetch} />
+            ) : streamLoading && rows.length === 0 ? (
               <GlobalNetworkSkeleton />
-            ) : followingStream.length === 0 ? (
+            ) : rows.length === 0 ? (
               <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
                 <p className="font-display text-lg font-bold text-white">
-                  {followedIds.size === 0 ? "Nobody yet" : "Nothing new"}
+                  {followedIds?.size === 0 ? "Nobody yet" : "Nothing new"}
                 </p>
                 <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
-                  {followedIds.size === 0
+                  {followedIds?.size === 0
                     ? "Follow the players you meet and their games, notes and photos land here."
                     : "The people you follow have not posted or hosted anything nearby lately."}
                 </p>
@@ -782,11 +800,12 @@ export default function Feed() {
               </div>
             ) : (
               <ul className="space-y-6">
-                {followingStream.map((row, i) => (
+                {rows.map((row, i) => (
                   <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
                 ))}
               </ul>
             )}
+            {moreFooter}
           </section>
         )}
 

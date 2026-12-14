@@ -7,6 +7,7 @@ import {
   getPostEngagement,
   togglePostLike,
   type FeedPostComment,
+  type PostEngagement,
 } from "../../../lib/feedPosts";
 
 function relShort(iso: string): string {
@@ -18,16 +19,20 @@ function relShort(iso: string): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-/** Like + comment thread + share for a feed media post. Fetches counts on mount. */
+/**
+ * Like + comment thread + share for a feed media post. Fetches counts on mount — unless the
+ * row already brought them (`get_feed_page`), which saves three reads per photo.
+ */
 export function PostEngagementBar(props: {
   postId: string;
   shareUrl?: string | null;
   caption?: string | null;
+  initial?: PostEngagement;
 }) {
-  const { postId, shareUrl, caption } = props;
-  const [likeCount, setLikeCount] = useState(0);
-  const [commentCount, setCommentCount] = useState(0);
-  const [liked, setLiked] = useState(false);
+  const { postId, shareUrl, caption, initial } = props;
+  const [likeCount, setLikeCount] = useState(initial?.likeCount ?? 0);
+  const [commentCount, setCommentCount] = useState(initial?.commentCount ?? 0);
+  const [liked, setLiked] = useState(initial?.likedByMe ?? false);
   const [busyLike, setBusyLike] = useState(false);
   const [open, setOpen] = useState(false);
   const [comments, setComments] = useState<FeedPostComment[]>([]);
@@ -37,6 +42,7 @@ export function PostEngagementBar(props: {
   const [shared, setShared] = useState(false);
 
   useEffect(() => {
+    if (initial) return;
     let cancelled = false;
     void getPostEngagement(postId).then((e) => {
       if (cancelled) return;

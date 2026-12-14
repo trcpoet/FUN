@@ -851,6 +851,30 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
+- **`20261213100000_feed_saves.sql` — ⏳ NOT YET APPLIED (waiting for an explicit OK).** Additive:
+  a table, two policies, three functions. `feed_saves (user_id, item_kind in ('media','game'),
+  item_id text, created_at)` — the photos/reels and games a member saved from the feed; RLS: read
+  and write own rows only, `anon` revoked. `toggle_feed_save(p_kind, p_id)` (security invoker:
+  only an item the caller can see can be saved; notes and statuses refused) and
+  `get_my_saved_feed(p_before, p_limit)` (inner-joins under the caller's RLS, so a deleted or
+  now-private item drops out). Execute: `authenticated`, `service_role`. Apply **before** the next.
+  Rehearsed on Homebrew Postgres 18 over `schema.sql`: save/unsave, saved_by_me, the saved list,
+  an invisible post and a note refused, another member reads none of the saves.
+
+- **`20261213110000_get_feed_page.sql` — ⏳ NOT YET APPLIED (waiting for an explicit OK).**
+  Additive: one function. `get_feed_page(p_lat, p_lng, p_scope, p_before, p_before_id, p_limit)`
+  — notes, games, statuses and photos/reels, newest first, keyset-paged on `(created_at, id)`,
+  with author name/avatar, like/comment counts, liked_by_me, saved_by_me, a note's expires_at, and
+  `get_unified_feed`'s `game` jsonb. Scopes: `for_you`, `following` (accepted follows, decided
+  server-side), `notes` (live notes within 25 km). Security invoker: visibility is each table's
+  RLS; the game rules (not completed/cancelled, not ended, untimed 3 days, gender gate) are
+  copied from `get_unified_feed`. Execute: `authenticated`, `service_role`. `get_unified_feed`
+  stays for older clients, and the new client falls back to it while this file is missing.
+  Rehearsed on Homebrew Postgres 18 over `schema.sql` with seeded private/friends/expired/far
+  rows: non-media rows identical to `get_unified_feed`; media identical to what RLS shows;
+  paging two at a time reproduces the full order with no repeats; following = accepted only;
+  notes = live within 25 km; counts and authors right; `anon` refused.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports
