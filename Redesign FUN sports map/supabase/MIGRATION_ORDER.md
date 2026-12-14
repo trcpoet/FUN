@@ -876,7 +876,14 @@ is done.
   - Every new message needs `dm_thread_allows_send` (security definer, since a member can't see the
     other member's row).
   - The policy that let a member add themselves to any thread is dropped.
+  - A DM thread must be just its two people: a thread someone joined uninvited takes no new
+    messages, and the pair gets a fresh thread.
   - Threads and memberships lose every direct write, and messages lose update, delete and truncate.
+
+  **Games listed by place.** `get_games_nearby` (the map and Nearby), `get_suggested_games` (the
+  feed's shelf and rail) and `check_nearby_similar_games` (the create sheet) are security definer,
+  and returned games of every visibility; the client only hid them. Each now returns what the games
+  read policy would: public, your own, ones you're in, or ones you're eligible for.
 
   Policies change with `alter policy`, so reads are never without one. Ship the client first or
   with it; either order is safe.
@@ -900,8 +907,18 @@ is done.
      and not exists (select 1 from public.game_chat_invites i where i.game_id = g.id
            and i.invitee_user_id = gp.user_id and i.status = 'approved');
   ```
+  ```sql
+  -- DM threads with more than two members: someone added themselves (the old policy allowed it).
+  -- The originals were inserted with the thread, so their joined_at equals the thread's created_at.
+  select m.thread_id, m.user_id, m.joined_at, (m.joined_at = t.created_at) as original
+    from public.dm_thread_members m join public.dm_threads t on t.id = m.thread_id
+   where m.thread_id in (select thread_id from public.dm_thread_members group by thread_id having count(*) > 2)
+   order by m.thread_id, m.joined_at;
+  ```
   The options for the first are: keep the follows, set them back to `pending` for the private
-  player to re-approve, or ask each player. For the second: keep the seats or remove them.
+  player to re-approve, or ask each player. For the second: keep the seats or remove them. For
+  the third: no new messages reach those threads after the migration. Removing the extra members
+  also ends their read of the history.
 
   **Rehearsed** on Homebrew Postgres 18 (the `fun` copy).
   - Before: with only a pending request, Alex read Dee's friends-only note and game, could join it,
@@ -915,7 +932,8 @@ is done.
     readable to its replier.
   - DMs: no new thread without a relationship or on a pending request. An old thread keeps its
     history and refuses new messages until Dee accepts, then sends again. Nobody can join another
-    thread, and messages can't be edited or truncated.
+    thread, and messages can't be edited or truncated. A thread with an uninvited third member takes
+    no new messages, and the pair gets a fresh two-person thread.
   - Not run: `get_profiles_nearby` needs PostGIS, so it was checked by its body only.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled

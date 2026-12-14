@@ -29,6 +29,11 @@
 -- approved them; friends-only game seats taken through a request) is left for a decision; the
 -- audit queries are in MIGRATION_ORDER.md.
 --
+-- Games listed by place (the map's `get_games_nearby`, the feed's `get_suggested_games`, the
+-- create sheet's `check_nearby_similar_games`) are security definer and returned every visibility;
+-- they now return only what the games read policy would: public, your own, ones you are in, or
+-- friends-only/invite-only ones you are eligible for. A DM thread must be just its two people.
+--
 -- Found by CodeRabbit's reviews of #48 and #50 and an audit of every reader of `user_follows`.
 -- NOT APPLIED. Rehearsed on a local copy; apply only with an explicit OK.
 
@@ -333,7 +338,10 @@ as $function$
             where other.thread_id = p_thread_id
               and other.user_id <> auth.uid()
               and public.can_dm(other.user_id)
-         );
+         )
+     -- A DM is two people. A thread someone added themselves to (the old policy allowed it) takes
+     -- no new messages; its two members get a fresh thread from get_or_create_dm_thread.
+     and (select count(*) from public.dm_thread_members m where m.thread_id = p_thread_id) = 2;
 $function$;
 
 revoke execute on function public.dm_thread_allows_send(uuid) from public, anon;
@@ -360,10 +368,12 @@ begin
     raise exception 'Invalid user';
   end if;
 
+  -- Their thread — only if it is just the two of them.
   select t.id into tid
   from public.dm_threads t
   join public.dm_thread_members a on a.thread_id = t.id and a.user_id = me
   join public.dm_thread_members b on b.thread_id = t.id and b.user_id = p_other
+  where (select count(*) from public.dm_thread_members c where c.thread_id = t.id) = 2
   limit 1;
 
   if tid is not null then
@@ -390,7 +400,200 @@ revoke insert, update, delete, truncate, references, trigger, maintain on public
 revoke update, delete, truncate, references, trigger, maintain on public.dm_messages from anon, authenticated;
 revoke insert on public.dm_messages from anon;
 
--- 7. request_follow says what is stored --------------------------------------------------------
+-- 7. Games listed by place: only what the viewer may see ----------------------------------------
+-- Bodies as in production, with one condition added to each (marked).
+
+CREATE OR REPLACE FUNCTION public.get_games_nearby(lat double precision, lng double precision, radius_km double precision DEFAULT 10)
+ RETURNS TABLE(id uuid, title text, sport text, spots_needed integer, starts_at timestamp with time zone, created_by uuid, created_at timestamp with time zone, status text, location_label text, description text, requirements jsonb, participant_count integer, substitute_count integer, spots_remaining integer, distance_km double precision, lat double precision, lng double precision, live_started_at timestamp with time zone, ended_at timestamp with time zone, visibility text, ends_at timestamp with time zone, duration_minutes integer, host_name text, host_avatar_url text, host_sportsmanship double precision)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with viewer as (
+    select p.gender from public.profiles p where p.id = auth.uid()
+  )
+  select
+    g.id, g.title, g.sport, g.spots_needed, g.starts_at, g.created_by, g.created_at,
+    g.status, g.location_label, g.description,
+    coalesce(g.requirements, '{}'::jsonb)                          as requirements,
+    coalesce(part.player_cnt, 0)::int                              as participant_count,
+    coalesce(part.sub_cnt, 0)::int                                 as substitute_count,
+    greatest(g.spots_needed - coalesce(part.player_cnt, 0), 0)::int as spots_remaining,
+    (st_distance(g.location, st_point(lng, lat)::geography) / 1000.0) as distance_km,
+    st_y(g.location::geometry)                                     as lat,
+    st_x(g.location::geometry)                                     as lng,
+    g.live_started_at, g.ended_at, g.visibility, g.ends_at, g.duration_minutes,
+    host.display_name                                              as host_name,
+    host.avatar_url                                                as host_avatar_url,
+    host.sportsmanship_avg                                         as host_sportsmanship
+  from public.games g
+  left join lateral (
+    select
+      count(*) filter (where gp.role != 'substitute')::int as player_cnt,
+      count(*) filter (where gp.role  = 'substitute')::int as sub_cnt
+    from public.game_participants gp
+    where gp.game_id = g.id
+  ) part on true
+  left join public.profiles host on host.id = g.created_by
+  where st_dwithin(g.location, st_point(lng, lat)::geography, radius_km * 1000.0)
+    and g.status in ('open', 'full', 'live')
+    and (
+      g.status <> 'live'
+      or (coalesce(g.live_started_at, g.updated_at, g.created_at) > now() - interval '24 hours')
+    )
+    and (
+      (g.ends_at is not null and g.ends_at > now())
+      or (g.ends_at is null and g.created_at > now() - interval '3 days')
+    )
+    and (
+      g.live_started_at is null
+      or g.live_started_at + make_interval(mins => coalesce(g.duration_minutes, 90)) > now()
+    )
+    and public.can_view_game_for_gender(
+      (select gender from viewer),
+      host.gender,
+      g.requirements->>'matchType'
+    )
+    -- Only games this viewer may see: public, their own, one they are in, or one the games read
+    -- policy lets them read (friends-only to an accepted friend, invite-only by invite).
+    and (
+      coalesce(g.visibility, 'public') = 'public'
+      or g.created_by = auth.uid()
+      or public.viewer_is_game_participant(g.id)
+      or public.is_eligible_to_join_game(g.id, auth.uid())
+    )
+  order by distance_km asc;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_suggested_games(p_lat double precision, p_lng double precision, p_radius_km double precision DEFAULT 25, p_limit integer DEFAULT 20)
+ RETURNS TABLE(id uuid, title text, sport text, spots_needed integer, starts_at timestamp with time zone, created_by uuid, created_at timestamp with time zone, status text, location_label text, description text, requirements jsonb, participant_count integer, substitute_count integer, spots_remaining integer, distance_km double precision, lat double precision, lng double precision, live_started_at timestamp with time zone, ended_at timestamp with time zone, visibility text, ends_at timestamp with time zone, duration_minutes integer, match_score double precision, sport_match boolean, host_sportsmanship double precision, host_name text, host_avatar_url text)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid    uuid := auth.uid();
+  v_origin geography := st_point(p_lng, p_lat)::geography;
+  v_radius double precision := greatest(1.0, least(200.0, coalesce(p_radius_km, 25.0)));
+  v_limit  int := greatest(1, least(100, coalesce(p_limit, 20)));
+  v_gender text;
+  v_primary   text[];
+  v_secondary text[];
+begin
+  if v_uid is null then
+    return;
+  end if;
+
+  select
+    p.gender,
+    coalesce(array(select distinct x from jsonb_array_elements_text(
+      coalesce(nullif(p.athlete_profile->'primarySports', 'null'::jsonb), '[]'::jsonb)) x), array[]::text[]),
+    coalesce(array(select distinct x from jsonb_array_elements_text(
+      coalesce(nullif(p.athlete_profile->'secondarySports', 'null'::jsonb), '[]'::jsonb)) x), array[]::text[])
+    into v_gender, v_primary, v_secondary
+  from public.profiles p where p.id = v_uid;
+
+  return query
+  with candidates as (
+    select
+      g.*,
+      coalesce(part.player_cnt, 0)::int as p_cnt,
+      coalesce(part.sub_cnt, 0)::int    as s_cnt,
+      (st_distance(g.location, v_origin) / 1000.0) as dist_km,
+      host.sportsmanship_avg as host_trust,
+      host.display_name      as host_nm,
+      host.avatar_url        as host_av
+    from public.games g
+    left join lateral (
+      select
+        count(*) filter (where gp.role != 'substitute')::int as player_cnt,
+        count(*) filter (where gp.role  = 'substitute')::int as sub_cnt
+      from public.game_participants gp
+      where gp.game_id = g.id
+    ) part on true
+    left join public.profiles host on host.id = g.created_by
+    where st_dwithin(g.location, v_origin, v_radius * 1000.0)
+      and g.status in ('open', 'full', 'live')
+      and (g.status <> 'live'
+        or (coalesce(g.live_started_at, g.updated_at, g.created_at) > now() - interval '24 hours'))
+      and ((g.ends_at is not null and g.ends_at > now())
+        or (g.ends_at is null and g.created_at > now() - interval '3 days'))
+      and (g.live_started_at is null
+        or g.live_started_at + make_interval(mins => coalesce(g.duration_minutes, 90)) > now())
+      and public.can_view_game_for_gender(v_gender, host.gender, g.requirements->>'matchType')
+      -- Only games this viewer may see (their own and ones they are in are excluded below anyway).
+      and (coalesce(g.visibility, 'public') = 'public' or public.is_eligible_to_join_game(g.id, v_uid))
+      and coalesce(g.created_by, '00000000-0000-0000-0000-000000000000'::uuid) <> v_uid
+      and not exists (
+        select 1 from public.game_participants gp
+         where gp.game_id = g.id and gp.user_id = v_uid
+      )
+  ),
+  scored as (
+    select
+      c.*,
+      (lower(btrim(c.sport)) = any(select lower(btrim(x)) from unnest(v_primary) x))   as is_primary,
+      (lower(btrim(c.sport)) = any(select lower(btrim(x)) from unnest(v_secondary) x)) as is_secondary,
+      case when c.starts_at is null then null::double precision
+           else extract(epoch from (c.starts_at - now())) / 3600.0 end as hours_out
+    from candidates c
+  )
+  select
+    s.id, s.title, s.sport, s.spots_needed, s.starts_at, s.created_by, s.created_at,
+    s.status, s.location_label, s.description, coalesce(s.requirements, '{}'::jsonb),
+    s.p_cnt, s.s_cnt, greatest(s.spots_needed - s.p_cnt, 0)::int, s.dist_km,
+    st_y(s.location::geometry), st_x(s.location::geometry),
+    s.live_started_at, s.ended_at, s.visibility, s.ends_at, s.duration_minutes,
+    (
+        0.40 * (case when s.is_primary then 1.0 when s.is_secondary then 0.7 else 0.0 end)
+      + 0.25 * (case
+            when s.hours_out is null then 0.5
+            when s.hours_out < 0 then 0.55
+            when s.hours_out <= 1 then 0.8 + 0.2 * s.hours_out
+            when s.hours_out <= 12 then greatest(0.15, 1.0 - (s.hours_out - 1) / 13.0)
+            else greatest(0.05, 0.15 - (s.hours_out - 12) / 400.0) end)
+      + 0.20 * greatest(0.0, 1.0 - (s.dist_km / nullif(v_radius, 0)))
+      + 0.10 * (case
+            when greatest(s.spots_needed - s.p_cnt, 0) = 0 then 0.15
+            when s.spots_needed <= 0 then 0.5
+            else 0.4 + 0.6 * (greatest(s.spots_needed - s.p_cnt, 0)::double precision / s.spots_needed) end)
+      + 0.05 * ((coalesce(s.host_trust, 3.0) - 1.0) / 4.0)
+    )::double precision as match_score,
+    (s.is_primary or s.is_secondary) as sport_match,
+    s.host_trust, s.host_nm, s.host_av
+  from scored s
+  order by match_score desc, s.dist_km asc
+  limit v_limit;
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.check_nearby_similar_games(p_sport text, p_lat double precision, p_lng double precision, p_starts_at timestamp with time zone, p_radius_km double precision DEFAULT 5.0)
+ RETURNS TABLE(id uuid, title text, sport text, starts_at timestamp with time zone, status text, distance_km double precision)
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select
+    id, title, sport, starts_at, status,
+    (st_distance(location, st_point(p_lng, p_lat)::geography) / 1000.0) as distance_km
+  from public.games
+  where sport = p_sport
+    and status = 'open'
+    and starts_at is not null
+    and starts_at >= (p_starts_at - interval '2 hours')
+    and starts_at <= (p_starts_at + interval '2 hours')
+    and st_dwithin(location, st_point(p_lng, p_lat)::geography, p_radius_km * 1000.0)
+    -- Only games this viewer may see.
+    and (
+      coalesce(visibility, 'public') = 'public'
+      or created_by = auth.uid()
+      or public.is_eligible_to_join_game(id, auth.uid())
+    )
+  order by distance_km asc
+  limit 5;
+$function$;
+
+-- 8. request_follow says what is stored --------------------------------------------------------
 
 create or replace function public.request_follow(p_target uuid)
  returns text

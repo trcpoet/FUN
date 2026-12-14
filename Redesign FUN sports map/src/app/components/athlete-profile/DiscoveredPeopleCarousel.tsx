@@ -14,7 +14,7 @@ import {
 } from "../ui/carousel";
 import { cn } from "../ui/utils";
 import { readFollowedIds, writeFollowedIds } from "../../../lib/localFollows";
-import { followUser, getMyFollowState, unfollowUser } from "../../../lib/api";
+import { followUser, readMyFollowState, unfollowUser } from "../../../lib/api";
 import { toast } from "sonner";
 
 function requestGeo(): Promise<{ lat: number; lng: number } | null> {
@@ -121,16 +121,17 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
     const result = await followUser(id);
     const { error } = result;
     // "pending" is what a private player's request returns — even from a server that predates
-    // returning the stored answer, when they had already said yes. The stored relationship decides.
-    const status = result.status === "pending" ? await getMyFollowState(id) : result.status;
-    if (error || status === "pending") {
-      // A private player decides: until they do, it is a request, not a follow.
+    // returning the stored answer, when they had already said yes. The stored relationship decides,
+    // and only a confirmed "accepted" is kept as a follow: unreadable counts as still requested.
+    const stored = result.status === "pending" ? ((await readMyFollowState(id)) ?? "pending") : result.status;
+    if (error || stored !== "accepted") {
       setFollowedAndCache((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
-      if (status === "pending") setRequested((prev) => new Set(prev).add(id));
+      // Waiting for them is Requested; "none" (declined meanwhile) is Follow again.
+      if (!error && stored === "pending") setRequested((prev) => new Set(prev).add(id));
       if (error) toast.error("Couldn't follow", { description: error.message });
     }
   };
