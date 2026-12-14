@@ -89,7 +89,7 @@ export function FeedComposer({
               className="w-full resize-none rounded-2xl bg-surface-2 px-4 py-3 text-base text-slate-100 placeholder:text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:text-sm"
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="pl-1 text-xs tabular-nums text-slate-500">
+              <span className="pl-1 text-xs tabular-nums text-slate-400">
                 {draft.trim().length}/{MAX}
               </span>
               <div className="flex items-center gap-2">
