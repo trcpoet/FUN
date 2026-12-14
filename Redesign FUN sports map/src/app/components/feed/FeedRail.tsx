@@ -224,11 +224,19 @@ export function GamesForYou({
   loading,
   onOpen,
   onHost,
+  noLocation = false,
+  error = null,
+  onRetry,
 }: {
   games: SuggestedGameRow[];
   loading: boolean;
   onOpen: (gameId: string) => void;
   onHost: () => void;
+  /** Location is off: nothing to rank by distance. */
+  noLocation?: boolean;
+  /** The read failed and nothing is cached: not the same as no games. */
+  error?: string | null;
+  onRetry?: () => void;
 }) {
   // The clock the phone's shelf uses: "Starts in 1 min" moves on even when nothing else does.
   const now = useSharedNow(30_000);
@@ -239,6 +247,21 @@ export function GamesForYou({
           <div key={i} className="h-12 animate-pulse rounded-2xl bg-white/[0.05]" />
         ))}
       </div>
+    );
+  }
+  if (noLocation && games.length === 0) {
+    return <p className="text-sm text-slate-400">Turn on location to see games near you.</p>;
+  }
+  if (error && games.length === 0) {
+    return (
+      <p className="text-sm text-slate-400">
+        {error}{" "}
+        {onRetry ? (
+          <button type="button" onClick={onRetry} className="font-semibold text-primary hover:underline">
+            Try again
+          </button>
+        ) : null}
+      </p>
     );
   }
   if (games.length === 0) {
