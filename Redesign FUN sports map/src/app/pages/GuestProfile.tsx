@@ -60,8 +60,9 @@ export default function GuestProfile() {
     if (params.get("auth") === mode) return;
     const next = new URLSearchParams(params);
     next.set("auth", mode);
-    setParams(next, { replace: true });
-  }, [mode, params, setParams]);
+    // Carry the router state: it holds where the sign-in gate said to return afterwards.
+    setParams(next, { replace: true, state: location.state });
+  }, [mode, params, setParams, location.state]);
 
   /** Where the sign-in gate (or a guard) said we came from. */
   const fromState = location.state?.from;

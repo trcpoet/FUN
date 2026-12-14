@@ -106,7 +106,7 @@ export function ShopPage({
         <div className={cn("mx-auto flex items-center gap-3 px-4 py-3", widthClass)}>
           {backTo === "/" ? (
             // The storefront's way back is the world: the same Map button every page has.
-            <PageMapButton onClick={goBack} label={backLabel} />
+            <PageMapButton label={backLabel} />
           ) : (
             <button
               type="button"

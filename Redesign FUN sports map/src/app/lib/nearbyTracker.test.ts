@@ -72,11 +72,19 @@ describe("summarizeNearby", () => {
   });
 
   it("orders games live first, then soonest", () => {
-    const later = game({ id: "later", starts_at: new Date(Date.now() + 120 * MIN).toISOString() });
-    const sooner = game({ id: "sooner", starts_at: new Date(Date.now() + 30 * MIN).toISOString() });
+    const later = game({ id: "later", starts_at: new Date(NOW + 120 * MIN).toISOString() });
+    const sooner = game({ id: "sooner", starts_at: new Date(NOW + 30 * MIN).toISOString() });
     const live = game({ id: "now", status: "live" });
-    const s = summarizeNearby(VENUES, [later, sooner, live], CENTER, Date.now());
+    const s = summarizeNearby(VENUES, [later, sooner, live], CENTER, NOW);
     expect(s.games.map((g) => g.id)).toEqual(["now", "sooner", "later"]);
+  });
+
+  it("judges every game by the clock it is given, not the wall clock", () => {
+    // Coming up at NOW; long over by the time this test runs. Every field must agree on NOW.
+    const upcoming = game({ id: "up", starts_at: new Date(NOW + 30 * MIN).toISOString() });
+    const s = summarizeNearby(VENUES, [upcoming], CENTER, NOW);
+    expect(s.games.map((g) => g.id)).toEqual(["up"]);
+    expect(summarizeNearby(VENUES, [upcoming], CENTER, NOW + 24 * 60 * MIN).games).toEqual([]);
   });
 
   it("only considers the nearest pool of venues", () => {
