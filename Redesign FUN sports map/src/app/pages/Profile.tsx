@@ -250,6 +250,19 @@ export default function Profile() {
     setAddFeedOpen(true);
   };
 
+  // The feed's composer sends people here to post a photo (`?compose=photo`), where the upload
+  // and the profile grid already live; open the dialog once and drop the flag.
+  useEffect(() => {
+    const qs = new URLSearchParams(location.search);
+    const compose = qs.get("compose");
+    if (compose !== "photo" && compose !== "reel") return;
+    setAddFeedKind(compose === "reel" ? "reel" : "post");
+    setAddFeedOpen(true);
+    qs.delete("compose");
+    navigate({ pathname: location.pathname, search: qs.toString() ? `?${qs.toString()}` : "" }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
+
   return (
     <div className="min-h-screen w-full bg-[#050505] text-white selection:bg-primary selection:text-white">
       {/* Dynamic Background Elements */}

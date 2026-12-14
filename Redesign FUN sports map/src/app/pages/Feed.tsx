@@ -2,16 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Bell,
   Compass,
-  Globe,
   HeartPulse,
-  PenSquare,
   Sparkles,
   Users,
   Search,
   ChevronRight,
-  ArrowUpRight,
+  ChevronLeft,
   MapPin,
-  Flame,
   Loader2,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -22,7 +19,6 @@ import { useApproxLocation } from "../../hooks/useGeolocation";
 import { PeopleSearchSheet } from "../components/people/PeopleSearchSheet";
 import { useMyProfile } from "../../hooks/useMyProfile";
 import { Badge } from "../components/ui/badge";
-import { ScrollArea, ScrollBar } from "../components/ui/scroll-area";
 import {
   fetchLocalNews,
   joinGame,
@@ -35,9 +31,8 @@ import {
 } from "../../lib/api";
 import {
   FEED_TTL_MS,
-  RECOMMENDED_GAMES_RADIUS_KM,
+  SUGGESTED_RADIUS_KM,
   feedQueries,
-  prefetchQuery,
 } from "../../lib/feedQueries";
 import { useIdleReady } from "../../hooks/useIdleReady";
 import { prefetchChunk } from "../../lib/staleChunk";
@@ -53,26 +48,30 @@ import {
   NoteFeedCard,
   StatusFeedCard,
 } from "../components/feed/UnifiedFeedCards";
-import LightRays from "../components/feed/LightRays";
 import { SuggestedGamesShelf } from "../components/feed/SuggestedGamesShelf";
 import { LocalNewsSection } from "../components/feed/LocalNewsSection";
 import { glassMessengerPage } from "../styles/glass";
+import { FeedPost } from "../components/feed/FeedPost";
+import { FeedComposer } from "../components/feed/FeedComposer";
+import { GamesForYou, NearbyCard, PlayersLikeYou, RailCard } from "../components/feed/FeedRail";
+import { authorIdsFor, feedPostAuthor, feedPostVerb } from "../lib/feedAuthors";
 import { PageMapButton, PageMenuButton } from "../components/hud/PageHud";
 import { useAuth } from "../contexts/AuthContext";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
 import { friendlyRpcError } from "../../lib/rpcErrors";
 import { notificationHref, notificationLabel } from "../../lib/notificationText";
 
-type TabId = "discovery" | "activity" | "similar" | "friends" | "notifications";
+/**
+ * For you, Following, Notes — the three tabs. Similar ("Players like you") and Alerts are views
+ * without a tab: the rail's See all and the bell open them.
+ */
+type TabId = "foryou" | "following" | "notes" | "similar" | "notifications";
 
-/** What the header says under "Discovery", per tab. */
-const TAB_SUBTITLE: Record<TabId, string> = {
-  discovery: "Explore · Global network",
-  activity: "Feed · Map notes near you",
-  similar: "Similar · Players like you",
-  friends: "Following · People you follow",
-  notifications: "Alerts · What happened",
-};
+const TABS: { id: TabId; label: string }[] = [
+  { id: "foryou", label: "For you" },
+  { id: "following", label: "Following" },
+  { id: "notes", label: "Notes" },
+];
 
 /** One empty array for every "nothing yet", so the memos below see a stable input. */
 const EMPTY: never[] = [];
@@ -135,13 +134,40 @@ function globalNetworkRowKey(row: GlobalNetworkItem, index: number): string {
   return `${row.item.kind}:${row.item.id}:${index}`;
 }
 
-/** Explore shows only public content; treat items without a visibility field as public. */
-function unifiedItemIsPublic(it: UnifiedFeedItem): boolean {
-  const v = (it as { visibility?: string | null }).visibility;
-  return v == null || v === "public";
+
+type FeedAuthors = Record<string, { name: string | null; avatarUrl: string | null }>;
+
+function postKindLabel(row: GlobalNetworkItem): string {
+  if (row.type === "media") return row.variant === "reel" ? "Reel" : "Photo";
+  return row.item.kind === "game" ? "Game" : row.item.kind === "note" ? "Note" : "Status";
 }
 
+/** Every post leads with its author (Snapgram's card): the frame adds who, the card the rest. */
 function renderGlobalNetworkItem(
+  row: GlobalNetworkItem,
+  ctx: {
+    userId: string | null | undefined;
+    navigate: (to: string) => void;
+    refreshFeeds: () => void;
+    onJoinGame: (game: GameRow) => Promise<boolean>;
+    onLeaveGame: (game: GameRow) => Promise<boolean>;
+    authors: FeedAuthors | null;
+  },
+): React.ReactNode {
+  return (
+    <FeedPost
+      author={feedPostAuthor(row, ctx.authors)}
+      verb={feedPostVerb(row)}
+      createdAt={row.item.created_at}
+      kind={postKindLabel(row)}
+      onOpenProfile={(id) => ctx.navigate(`/athlete/${encodeURIComponent(id)}`)}
+    >
+      {renderPostBody(row, ctx)}
+    </FeedPost>
+  );
+}
+
+function renderPostBody(
   row: GlobalNetworkItem,
   ctx: {
     userId: string | null | undefined;
@@ -157,6 +183,7 @@ function renderGlobalNetworkItem(
       <MediaFeedCard
         item={row.item}
         variant={row.variant}
+        hideAuthor
         onOpenProfile={() => navigate(`/athlete/${encodeURIComponent(row.item.user_id)}`)}
       />
     );
@@ -187,38 +214,17 @@ function renderGlobalNetworkItem(
       />
     );
   }
-  return <StatusFeedCard item={it} currentUserId={userId ?? null} onInvalidate={refreshFeeds} />;
+  return <StatusFeedCard item={it} currentUserId={userId ?? null} onInvalidate={refreshFeeds} bare />;
 }
 
-function TabButton(props: {
-  active: boolean;
-  label: string;
-  onClick: () => void;
-  icon: React.ComponentType<{ className?: string }>;
-}) {
-  const { active, label, onClick, icon: Icon } = props;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        "relative flex items-center gap-2 rounded-2xl px-4 py-2 text-xs font-bold uppercase tracking-widest transition-all duration-300",
-        active
-          ? "bg-primary text-primary-foreground shadow-[var(--glow-md)] scale-105 z-10"
-          : "bg-white/[0.03] text-muted-foreground border border-white/5 hover:bg-white/[0.08] hover:text-white"
-      )}
-    >
-      <Icon className={cn("size-3.5", active && "animate-pulse")} />
-      {label}
-    </button>
-  );
-}
+const TAB_IDS: readonly TabId[] = ["foryou", "following", "notes", "similar", "notifications"];
 
-const TAB_IDS: readonly TabId[] = ["discovery", "activity", "similar", "friends", "notifications"];
+/** Old links still land: Explore and Feed became For you, Friends became Following. */
+const TAB_ALIASES: Record<string, TabId> = { discovery: "foryou", activity: "foryou", friends: "following" };
 
 function parseTab(value: string | null): TabId {
-  return TAB_IDS.find((t) => t === value) ?? "discovery";
+  if (value && TAB_ALIASES[value]) return TAB_ALIASES[value]!;
+  return TAB_IDS.find((t) => t === value) ?? "foryou";
 }
 
 export default function Feed() {
@@ -234,7 +240,7 @@ export default function Feed() {
       setSearchParams(
         (prev) => {
           const qs = new URLSearchParams(prev);
-          if (next === "discovery") qs.delete("tab");
+          if (next === "foryou") qs.delete("tab");
           else qs.set("tab", next);
           return qs;
         },
@@ -254,6 +260,7 @@ export default function Feed() {
   const { notifications, loading: notificationsLoading, markRead } = useNotifications({ limit: 12 });
   const { coords, locating, unavailable } = useApproxLocation();
   const {
+    avatarUrl: myAvatarUrl,
     athleteProfile,
     discoverableForMatching,
     loading: myProfileLoading,
@@ -283,11 +290,18 @@ export default function Feed() {
   const refreshing = media.refreshing || unifiedQuery.refreshing || live.refreshing;
 
   /** Deferred to the tabs that show them; most visits never open either. */
+  // Players like you: the Similar view, and the rail / shelf beside For you.
   const similar = useQuery(
-    tab === "similar" && coords && discoverableForMatching ? feedQueries.similar(userId, coords) : null,
+    (tab === "similar" || tab === "foryou") && coords && discoverableForMatching ? feedQueries.similar(userId, coords) : null,
     FEED_TTL_MS,
   );
-  const following = useQuery(tab === "friends" && userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
+  // Who you follow: the Following stream, and the Follow buttons beside For you.
+  const following = useQuery(
+    (tab === "following" || tab === "foryou" || tab === "similar") && userId ? feedQueries.following(userId) : null,
+    FEED_TTL_MS,
+  );
+  // The rail's three games — the same entry the shelf and the map's prefetch fill.
+  const suggested = useQuery(coords ? feedQueries.suggested(userId, coords, SUGGESTED_RADIUS_KM) : null, FEED_TTL_MS);
   const followedIds = following.data ?? null;
 
   const news = useQuery(coords ? feedQueries.news(coords) : null, FEED_TTL_MS);
@@ -316,10 +330,6 @@ export default function Feed() {
    */
   const refreshFeedsRef = useRef<(() => void) | null>(null);
 
-  /** The composer behind the "Post update" button, which used to do nothing. */
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [composerDraft, setComposerDraft] = useState("");
-  const [composerBusy, setComposerBusy] = useState(false);
 
   const handleJoinGame = useCallback(
     async (game: GameRow) => {
@@ -352,21 +362,17 @@ export default function Feed() {
     [],
   );
 
-  const handlePostUpdate = useCallback(async () => {
-    const body = composerDraft.trim();
-    if (!body || composerBusy) return;
-    setComposerBusy(true);
+  /** The composer's status: posted in place, then the feed refreshes behind it. */
+  const handlePostUpdate = useCallback(async (body: string) => {
     const err = await upsertMyStatus(body);
-    setComposerBusy(false);
     if (err) {
       toast.error("Couldn't post that", { description: err.message });
-      return;
+      return false;
     }
-    setComposerDraft("");
-    setComposerOpen(false);
     toast.success("Posted");
     refreshFeedsRef.current?.();
-  }, [composerDraft, composerBusy]);
+    return true;
+  }, []);
 
   /** Fetch again with the current rows left on screen — a refresh, never a skeleton. */
   const refreshFeeds = useCallback(() => {
@@ -390,42 +396,32 @@ export default function Feed() {
   refreshFeedsRef.current = refreshFeeds;
 
 
-  const publicMedia = useMemo(
-    () => mediaPosts.filter((m) => (m.visibility ?? "public") === "public" && !m.authorIsPrivate),
-    [mediaPosts],
-  );
 
   /**
-   * Explore: everything public near you, games included.
-   *
-   * Games were filtered out here and in the activity stream below, on the
-   * grounds that they "live on the Recommended Games page". That made the one
-   * thing this app is about the one thing its feed would not show — and a game
-   * is a better post than a status, because you can act on it. The card is a
-   * real one now (schedule, spots, Join, a public thread), so there is nothing
-   * to protect the feed from.
+   * For you: everything you can see near you — games, notes, statuses, photos and reels —
+   * newest first. Explore and Feed were two halves of this (public only, then public + squad);
+   * the server already decides what each person may see, so one stream says it once.
    */
-  const mergedGlobal = useMemo(
-    () =>
-      mergeGlobalNetworkChronological(
-        coords ? unified.filter((it) => unifiedItemIsPublic(it)) : [],
-        publicMedia,
-      ),
-    [coords, unified, publicMedia],
-  );
-
-  // Feed (activity): your squad's photos and statuses, plus the games near you —
-  // the same reasoning as Explore, and the reason someone opens this tab at all.
-  const activitySocial = useMemo(
-    () =>
-      mergeGlobalNetworkChronological(
-        unified.filter((it) => it.kind === "status" || it.kind === "game"),
-        mediaPosts,
-      ),
-    [unified, mediaPosts],
-  );
+  const forYou = useMemo(() => mergeGlobalNetworkChronological(unified, mediaPosts), [unified, mediaPosts]);
 
   const liveNotes = useMemo(() => liveItems.filter((it) => it.kind === "note"), [liveItems]);
+  const noteRows = useMemo<GlobalNetworkItem[]>(() => liveNotes.map((item) => ({ type: "unified", item })), [liveNotes]);
+
+  /** Names and pictures for everyone on screen, in one read (games, notes and statuses carry only an id). */
+  const authorIds = useMemo(
+    () => authorIdsFor(tab === "notes" ? noteRows : tab === "following" ? followingStream : forYou),
+    [tab, noteRows, followingStream, forYou],
+  );
+  const authorsQuery = useQuery(authorIds.length > 0 ? feedQueries.authors(authorIds) : null, FEED_TTL_MS);
+  const authors = authorsQuery.data ?? null;
+  const postCtx = {
+    userId: user?.id,
+    navigate,
+    refreshFeeds,
+    onJoinGame: handleJoinGame,
+    onLeaveGame: handleLeaveGame,
+    authors,
+  };
 
   const globalStreamLoading = unifiedLoading || media.loading;
 
@@ -439,6 +435,7 @@ export default function Feed() {
     if (!idle) return;
     prefetchChunk(() => import("./RecommendedGames"));
     prefetchChunk(() => import("./PopularVenues"));
+    prefetchChunk(() => import("./Profile"));
     prefetchChunk(() => import("./PublicProfile"));
   }, [idle]);
 
@@ -495,62 +492,18 @@ export default function Feed() {
         <div className="absolute top-[20%] -right-[5%] size-[30%] rounded-full bg-blue-500/5 blur-[100px]" />
       </div>
 
-      <header className="sticky top-0 z-[60] relative overflow-hidden border-b border-white/[0.05] min-h-[148px]">
-        <div className="pointer-events-none absolute inset-0 z-0">
-          {/* Fallback glow if WebGL fails to init */}
-          <div className="absolute inset-0 bg-[radial-gradient(80%_140%_at_50%_0%,rgba(225,29,72,0.18)_0%,rgba(2,6,23,0)_65%)]" />
-          <LightRays
-            raysOrigin="top-center"
-            raysColor="#ffe9ef"
-            raysSpeed={1.15}
-            lightSpread={0.6}
-            rayLength={3.2}
-            followMouse
-            mouseInfluence={0.1}
-            noiseAmount={0}
-            distortion={0}
-            className="opacity-90"
-            pulsating={false}
-            fadeDistance={1}
-            saturation={1.15}
-            // Seen only through the backdrop-blur-2xl layer above, so the shader
-            // fills a sixteenth of a retina screen's pixels, 30 times a second.
-            maxDpr={0.5}
-            maxFps={30}
-          />
-        </div>
-        <div
-          className="pointer-events-none absolute inset-0 z-[1] bg-black/35 backdrop-blur-2xl"
-          aria-hidden
-        />
-        <div className="relative z-10 mx-auto max-w-2xl w-full px-4 pt-6 pb-4">
-          <div className="flex items-center justify-between gap-4 mb-6">
-            <div className="flex items-center gap-3">
-              <PageMapButton />
-              <div>
-                <h1 className="text-2xl font-black italic tracking-tighter uppercase text-white leading-none">
-                  Discovery
-                </h1>
-                <div className="flex items-center gap-1.5 mt-1">
-                  {/* A cached feed is on screen while a newer one loads: say so quietly,
-                      in the spot the "live" dot already occupies, rather than with a skeleton. */}
-                  {refreshing ? (
-                    <Loader2 className="size-2.5 animate-spin text-emerald-400" aria-label="Updating" />
-                  ) : (
-                    <div className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  )}
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
-                    {TAB_SUBTITLE[tab]}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
+      <header className="sticky top-0 z-[60] border-b border-white/[0.06] bg-background/80 backdrop-blur-2xl">
+        <div className="mx-auto w-full max-w-[972px] px-4">
+          <div className="flex h-16 items-center gap-3">
+            <PageMapButton />
+            <h1 className="font-display text-2xl font-bold text-white">Feed</h1>
+            {/* A cached feed is on screen while a newer one loads: say so quietly, never with a skeleton. */}
+            {refreshing ? <Loader2 className="size-4 animate-spin text-primary" aria-label="Updating" /> : null}
+            <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setPeopleOpen(true)}
-                className="flex size-10 items-center justify-center rounded-2xl bg-white/[0.03] border border-white/5 text-muted-foreground hover:text-white hover:bg-white/[0.08] transition-all"
+                className="grid size-11 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-primary/40 hover:text-primary focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/50"
                 aria-label="Search players"
               >
                 <Search className="size-5" />
@@ -561,16 +514,16 @@ export default function Feed() {
                 aria-label={unreadCount > 0 ? `Alerts, ${unreadCount} unread` : "Alerts"}
                 aria-pressed={tab === "notifications"}
                 className={cn(
-                  "relative flex size-10 items-center justify-center rounded-2xl transition-all",
-                  tab === "notifications" 
-                    ? "bg-primary text-primary-foreground" 
-                    : "bg-white/[0.03] border border-white/5 text-muted-foreground hover:text-white hover:bg-white/[0.08]"
+                  "relative grid size-11 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/50",
+                  tab === "notifications"
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-white/10 bg-white/[0.04] text-slate-200 hover:border-primary/40 hover:text-primary",
                 )}
               >
                 <Bell className="size-5" />
                 {unreadCount > 0 && (
                   <span
-                    className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-black tabular-nums ring-2 ring-black"
+                    className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-background bg-rose-500 px-1 text-[10px] font-bold tabular-nums text-white"
                     aria-hidden
                   >
                     {unreadCount > 9 ? "9+" : unreadCount}
@@ -580,264 +533,146 @@ export default function Feed() {
               <PageMenuButton />
             </div>
           </div>
-
-          <ScrollArea className="w-full whitespace-nowrap">
-            <div className="flex w-max space-x-3 pb-2">
-              <TabButton
-                active={tab === "discovery"}
-                label="Explore"
-                icon={Compass}
-                onClick={() => setTab("discovery")}
-              />
-              <TabButton
-                active={tab === "activity"}
-                label="Feed"
-                icon={HeartPulse}
-                onClick={() => setTab("activity")}
-              />
-              <TabButton
-                active={tab === "similar"}
-                label="Similar"
-                icon={Users}
-                onClick={() => setTab("similar")}
-              />
-              <TabButton
-                active={tab === "friends"}
-                label="Following"
-                icon={Sparkles}
-                onClick={() => setTab("friends")}
-              />
-            </div>
-            <ScrollBar orientation="horizontal" className="opacity-0" />
-          </ScrollArea>
+          <div role="tablist" aria-label="Feed" className="-mx-1 flex gap-1 overflow-x-auto pb-3 scrollbar-hide">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "h-10 shrink-0 rounded-full px-4 font-display text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  tab === t.id ? "bg-primary text-primary-foreground" : "text-slate-300 hover:bg-white/[0.05] hover:text-white",
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
-      <main className="relative mx-auto w-full max-w-2xl px-4 py-8 pb-32">
-        {tab === "discovery" && (
-          <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] border border-white/[0.08] bg-white/[0.02] px-4 py-3">
-              <p className="text-xs text-muted-foreground font-medium">
-                Games and map notes near you live on{" "}
-                <span className="text-white font-bold">Feed</span>.
-              </p>
-              <button
-                type="button"
-                onClick={() => setTab("activity")}
-                className="shrink-0 text-[10px] font-bold uppercase tracking-widest text-primary hover:underline"
-              >
-                Open Feed
-              </button>
+      {/* Snapgram's Home: a centred column of posts, and a rail of people and places beside it on a wide screen. */}
+      <div className="relative mx-auto w-full max-w-[972px] px-4 pb-24 pt-6 lg:grid lg:grid-cols-[minmax(0,600px)_340px] lg:justify-center lg:gap-8">
+      <main className="min-w-0 space-y-6">
+        {tab === "foryou" && (
+          <div className="space-y-6">
+            <FeedComposer
+              avatarUrl={myAvatarUrl ?? null}
+              onPost={handlePostUpdate}
+              onPhoto={() => navigate("/profile?compose=photo")}
+              onNote={() => navigate("/?host=note")}
+              onHost={() => navigate("/?host=1")}
+            />
+
+            {/* On a phone the rail's best parts sit in the stream; on a wide screen they are beside it. */}
+            <div className="lg:hidden">
+              <SuggestedGamesShelf
+                lat={coords?.lat ?? null}
+                lng={coords?.lng ?? null}
+                userId={userId}
+                locating={locating}
+                mySports={athleteProfile?.primarySports ?? undefined}
+                onOpenGame={(gameId) => navigate(`/?focusGameId=${encodeURIComponent(gameId)}`)}
+                onHostGame={() => navigate("/?host=1")}
+              />
             </div>
 
-            {/* The one surface that ranks games for the person reading it. The two
-                tiles below are navigation; this is the answer. */}
-            <SuggestedGamesShelf
-              lat={coords?.lat ?? null}
-              lng={coords?.lng ?? null}
-              userId={userId}
-              locating={locating}
-              mySports={athleteProfile?.primarySports ?? undefined}
-              onOpenGame={(gameId) => navigate(`/?focusGameId=${encodeURIComponent(gameId)}`)}
-              onHostGame={() => navigate("/?host=1")}
-            />
-
-            {/* Hot Picks — quick entry to the dedicated pages */}
-            <section className="space-y-4">
-              <div className="flex items-center gap-2 px-1">
-                <div className="flex size-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                  <Flame className="size-4" />
-                </div>
-                <h2 className="text-sm font-black uppercase tracking-widest text-white">Hot Picks</h2>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onPointerDown={() => {
-                    if (coords) prefetchQuery(feedQueries.nearbyGames(userId, coords, RECOMMENDED_GAMES_RADIUS_KM));
-                  }}
-                  onClick={() => navigate("/feed/games")}
-                  className="group relative h-48 overflow-hidden rounded-[32px] border border-white/[0.08] bg-card p-6 text-left transition-all hover:border-primary/40 hover:shadow-[0_20px_40px_-15px_rgba(225,29,72,0.18)]"
-                >
-                  <div className="absolute top-0 right-0 p-4 opacity-10 transition-opacity group-hover:opacity-30">
-                    <Compass className="size-24 -rotate-12" />
-                  </div>
-                  <div className="relative flex h-full flex-col justify-between">
-                    <div>
-                      <Badge className="mb-3 border-none bg-primary/20 text-[9px] font-black uppercase tracking-[0.2em] text-primary">All games</Badge>
-                      <h3 className="text-xl font-black italic uppercase leading-none tracking-tighter text-white">Games<br/>near you</h3>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-muted-foreground transition-colors group-hover:text-white">
-                      <span>Live games near you</span>
-                      <span className="flex size-8 items-center justify-center rounded-full bg-primary/15 text-primary transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"><ArrowUpRight className="size-4" /></span>
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigate("/nearby")}
-                  className="group relative h-48 overflow-hidden rounded-[32px] border border-white/[0.08] bg-card p-6 text-left transition-all hover:border-blue-500/40 hover:shadow-[0_20px_40px_-15px_rgba(37,99,235,0.18)]"
-                >
-                  <div className="absolute top-0 right-0 p-4 opacity-10 transition-opacity group-hover:opacity-30">
-                    <MapPin className="size-24 -rotate-12 text-blue-500" />
-                  </div>
-                  <div className="relative flex h-full flex-col justify-between">
-                    <div>
-                      <Badge className="mb-3 border-none bg-blue-500/20 text-[9px] font-black uppercase tracking-[0.2em] text-blue-300">Near you</Badge>
-                      <h3 className="text-xl font-black italic uppercase leading-none tracking-tighter text-white">Popular<br/>Venues</h3>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-muted-foreground transition-colors group-hover:text-white">
-                      <span>Places to play near you</span>
-                      <span className="flex size-8 items-center justify-center rounded-full bg-blue-500/15 text-blue-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"><ArrowUpRight className="size-4" /></span>
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </section>
-
-            <LocalNewsSection
-              items={localNews}
-              loading={news.loading || locating}
-              loadingMore={localNewsLoadingMore}
-              error={news.error}
-              locationLabel={placeLabel}
-              available={localNewsAvailable}
-              onLoadMore={handleLoadMoreLocalNews}
-            />
-
-            {/* Global network: games, notes, statuses, photos & reels */}
-            <section className="space-y-4">
-              <div className="flex items-center justify-between px-1 gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-300">
-                    <Globe className="size-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-black uppercase tracking-widest text-white">Global network</h2>
-                    <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-0.5 truncate">
-                      Games & notes (120 km) · statuses · photos & reels
-                    </p>
-                  </div>
-                </div>
-              </div>
-              {globalStreamLoading ? (
-                <GlobalNetworkSkeleton />
-              ) : mergedGlobal.length === 0 ? (
-                <p className="text-xs text-slate-500 px-1">
-                  Nothing in the network stream yet — post a status, drop a map note, or share a photo from your profile.
+            {globalStreamLoading ? (
+              <GlobalNetworkSkeleton />
+            ) : forYou.length === 0 ? (
+              <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
+                <p className="font-display text-base font-bold text-white">Nothing near you yet</p>
+                <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
+                  Post what you&apos;re playing, drop a note at a court, or host a game — it shows up here for the players around you.
                 </p>
-              ) : (
-                <ul className="grid gap-12">
-                  {mergedGlobal.map((row, i) => (
-                    <li key={globalNetworkRowKey(row, i)}>
-                      {renderGlobalNetworkItem(row, {
-                        userId: user?.id,
-                        navigate,
-                        refreshFeeds,
-                        onJoinGame: handleJoinGame,
-                        onLeaveGame: handleLeaveGame,
-                      })}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+              </div>
+            ) : (
+              <ul className="space-y-6">
+                {forYou.map((row, i) => (
+                  <li key={globalNetworkRowKey(row, i)} className="space-y-6">
+                    {renderGlobalNetworkItem(row, postCtx)}
+                    {i === 2 ? (
+                      <section aria-label="Players like you" className="space-y-3 lg:hidden">
+                        <div className="flex items-center justify-between">
+                          <h2 className="font-display text-base font-bold text-white">Players like you</h2>
+                          {discoverableForMatching ? (
+                            <button type="button" onClick={() => setTab("similar")} className="text-sm font-semibold text-primary hover:underline">
+                              See all
+                            </button>
+                          ) : null}
+                        </div>
+                        <PlayersLikeYou
+                          layout="shelf"
+                          athletes={(similar.data ?? EMPTY).slice(0, 8)}
+                          loading={similar.loading}
+                          discoverable={discoverableForMatching}
+                          enabling={enablingDiscovery}
+                          onEnable={handleEnableDiscovery}
+                          followedIds={followedIds}
+                          onOpen={(id) => navigate(`/athlete/${encodeURIComponent(id)}`)}
+                        />
+                      </section>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="lg:hidden">
+              <LocalNewsSection
+                items={localNews}
+                loading={news.loading || locating}
+                loadingMore={localNewsLoadingMore}
+                error={news.error}
+                locationLabel={placeLabel}
+                available={localNewsAvailable}
+                onLoadMore={handleLoadMoreLocalNews}
+              />
+            </div>
           </div>
         )}
 
-        {tab === "activity" && (
-          <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <section className="space-y-3 px-1">
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
-                  Feed
-                  <span className="inline-block size-1.5 rounded-full bg-primary animate-pulse" />
-                </h2>
-                {coords && liveLoading ? (
-                  <Loader2 className="size-4 animate-spin text-primary" aria-label="Loading" />
-                ) : null}
+        {tab === "notes" && (
+          <section className="space-y-6" aria-label="Map notes near you">
+            <p className="text-sm text-slate-400">Live map notes within 25 km — what players are saying about the courts right now.</p>
+            {unavailable ? (
+              <div className="rounded-[24px] bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">
+                Turn on location to load nearby map notes.
               </div>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-[0.2em] font-bold">
-                Public + squad photos, reels &amp; statuses — plus map notes near you
-              </p>
-            </section>
-
-            <section className="space-y-4">
-              <div className="flex items-center gap-2 px-1">
-                <div className="flex size-8 items-center justify-center rounded-xl bg-violet-500/10 text-violet-300">
-                  <Globe className="size-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-black uppercase tracking-widest text-white">From your squad</h2>
-                  <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-0.5">
-                    Public + squad · photos, reels &amp; statuses
-                  </p>
-                </div>
+            ) : !coords || liveLoading ? (
+              <LiveSectionSkeleton />
+            ) : noteRows.length === 0 ? (
+              <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
+                <p className="font-display text-base font-bold text-white">No notes in range</p>
+                <button type="button" onClick={() => navigate("/?host=note")} className="mt-3 text-sm font-semibold text-primary hover:underline">
+                  Drop the first one
+                </button>
               </div>
-              {globalStreamLoading ? (
-                <GlobalNetworkSkeleton />
-              ) : activitySocial.length === 0 ? (
-                <p className="text-xs text-slate-500 px-1">
-                  Nothing from your squad yet — follow players and share photos to fill this in.
-                </p>
-              ) : (
-                <ul className="grid gap-12">
-                  {activitySocial.map((row, i) => (
-                    <li key={globalNetworkRowKey(row, i)}>
-                      {renderGlobalNetworkItem(row, {
-                        userId: user?.id,
-                        navigate,
-                        refreshFeeds,
-                        onJoinGame: handleJoinGame,
-                        onLeaveGame: handleLeaveGame,
-                      })}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="space-y-4">
-              <div className="flex items-center gap-2 px-1">
-                <div className="flex size-8 items-center justify-center rounded-xl bg-orange-500/10 text-orange-500">
-                  <MapPin className="size-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-black uppercase tracking-widest text-white">Map notes near you</h2>
-                  <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-0.5">
-                    Map notes · 25 km
-                  </p>
-                </div>
-              </div>
-              {unavailable ? (
-                <div className="rounded-[28px] border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-xs text-amber-100/90">
-                  Turn on location to load nearby map notes.
-                </div>
-              ) : !coords || liveLoading ? (
-                <LiveSectionSkeleton />
-              ) : liveNotes.length === 0 ? (
-                <p className="text-xs text-slate-500 px-1">No map notes in range yet.</p>
-              ) : (
-                <ul className="grid gap-12">
-                  {liveNotes.map((it) => (
-                    <li key={`feed-note:${it.id}`}>
-                      <NoteFeedCard
-                        item={it}
-                        currentUserId={user?.id ?? null}
-                        onOpenOnMap={() => navigate(`/?focusNoteId=${encodeURIComponent(it.id)}`)}
-                        onInvalidate={refreshFeeds}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </div>
+            ) : (
+              <ul className="space-y-6">
+                {noteRows.map((row, i) => (
+                  <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
+                ))}
+              </ul>
+            )}
+          </section>
         )}
 
         {tab === "similar" && (
-          <section className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+          <section className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-4">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTab("foryou")}
+                className="inline-flex h-9 items-center gap-1 rounded-full bg-white/[0.04] px-3 text-sm font-semibold text-slate-300 hover:text-white"
+              >
+                <ChevronLeft className="size-4" aria-hidden />
+                For you
+              </button>
+              <h2 className="font-display text-xl font-bold text-white">Players like you</h2>
+            </div>
             {unavailable ? (
               <div className="rounded-[28px] border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-xs text-amber-100/90 text-center">
                 Turn on location to find athletes like you nearby.
@@ -921,45 +756,34 @@ export default function Feed() {
           </section>
         )}
 
-        {tab === "friends" && (
-          <section className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+        {tab === "following" && (
+          <section className="space-y-6">
             {followedIds === null && following.error ? (
               <ErrorRetry message="Couldn't load who you follow." onRetry={following.refetch} />
             ) : followedIds === null || unifiedLoading || media.loading ? (
               <GlobalNetworkSkeleton />
             ) : followingStream.length === 0 ? (
-              <div className="py-20 text-center">
-                <div className="mx-auto mb-6 flex size-20 items-center justify-center rounded-full bg-surface-1">
-                  <Sparkles className="size-8 text-muted-foreground" />
-                </div>
-                <h2 className="mb-2 text-xl font-black uppercase italic text-white">
+              <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
+                <p className="font-display text-lg font-bold text-white">
                   {followedIds.size === 0 ? "Nobody yet" : "Nothing new"}
-                </h2>
-                <p className="mx-auto max-w-xs text-sm text-muted-foreground">
+                </p>
+                <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
                   {followedIds.size === 0
                     ? "Follow the players you meet and their games, notes and photos land here."
                     : "The people you follow have not posted or hosted anything nearby lately."}
                 </p>
                 <button
                   type="button"
-                  onClick={() => navigate("/")}
-                  className="mt-6 inline-flex min-h-11 items-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-[var(--glow-md)] transition hover:bg-primary-container"
+                  onClick={() => setTab("similar")}
+                  className="mt-5 inline-flex min-h-11 items-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:brightness-110"
                 >
-                  Find players on the map
+                  Find players like you
                 </button>
               </div>
             ) : (
-              <ul className="grid gap-12">
+              <ul className="space-y-6">
                 {followingStream.map((row, i) => (
-                  <li key={globalNetworkRowKey(row, i)}>
-                    {renderGlobalNetworkItem(row, {
-                      userId: user?.id,
-                      navigate,
-                      refreshFeeds,
-                      onJoinGame: handleJoinGame,
-                      onLeaveGame: handleLeaveGame,
-                    })}
-                  </li>
+                  <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
                 ))}
               </ul>
             )}
@@ -1059,63 +883,45 @@ export default function Feed() {
         )}
       </main>
 
-      {/* Post an update. This button was a no-op with a "Wire to post composer"
-          comment behind it, under a rose-coloured shadow it never matched. */}
-      {/* A landmark of its own: it sits outside <main>, where landmark navigation
-          could not reach it. */}
-      <aside aria-label="Post an update" className="fixed bottom-8 left-1/2 z-[70] w-full max-w-sm -translate-x-1/2 px-4">
-        {composerOpen ? (
-          <div className="rounded-[28px] bg-surface-2/95 p-3 shadow-[var(--glow-lg)] backdrop-blur-xl">
-            <textarea
-              value={composerDraft}
-              onChange={(e) => setComposerDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setComposerOpen(false);
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void handlePostUpdate();
-              }}
-              rows={3}
-              maxLength={280}
-              autoFocus
-              placeholder="What are you playing today?"
-              className="w-full resize-none rounded-2xl bg-surface-3 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              aria-label="Your update"
-            />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="pl-1 text-[11px] tabular-nums text-slate-400">
-                {composerDraft.trim().length}/280
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setComposerOpen(false)}
-                  className="min-h-10 rounded-full px-4 text-sm font-semibold text-slate-400 transition hover:text-slate-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handlePostUpdate()}
-                  disabled={!composerDraft.trim() || composerBusy}
-                  aria-busy={composerBusy}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-[var(--glow-md)] transition hover:bg-primary-container disabled:opacity-50"
-                >
-                  {composerBusy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-                  {composerBusy ? "Posting…" : "Post"}
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setComposerOpen(true)}
-            className="group flex w-full items-center justify-center gap-3 rounded-[32px] bg-primary px-8 py-5 text-sm font-black uppercase italic tracking-tighter text-primary-foreground shadow-[var(--glow-lg)] transition-all hover:scale-[1.03] active:scale-95"
+      {/* The rail: people, games and places beside the posts. Sticky, and scrolls on its own when taller than the screen. */}
+      <aside aria-label="Around you" className="hidden lg:block">
+        <div className="sticky top-[136px] max-h-[calc(100dvh-152px)] space-y-4 overflow-y-auto pb-4 scrollbar-hide">
+          <RailCard
+            title="Players like you"
+            action={discoverableForMatching ? { label: "See all", onClick: () => setTab("similar") } : undefined}
           >
-            <PenSquare className="size-5 transition-transform group-hover:rotate-12" />
-            Post update
-          </button>
-        )}
+            <PlayersLikeYou
+              layout="rail"
+              athletes={(similar.data ?? EMPTY).slice(0, 4)}
+              loading={similar.loading}
+              discoverable={discoverableForMatching}
+              enabling={enablingDiscovery}
+              onEnable={handleEnableDiscovery}
+              followedIds={followedIds}
+              onOpen={(id) => navigate(`/athlete/${encodeURIComponent(id)}`)}
+            />
+          </RailCard>
+          <RailCard title="Games for you" action={{ label: "See all", onClick: () => navigate("/feed/games") }}>
+            <GamesForYou
+              games={suggested.data ?? EMPTY}
+              loading={suggested.loading || locating}
+              onOpen={(id) => navigate(`/?focusGameId=${encodeURIComponent(id)}`)}
+              onHost={() => navigate("/?host=1")}
+            />
+          </RailCard>
+          <NearbyCard placeLabel={placeLabel} onOpen={() => navigate("/nearby")} />
+          <LocalNewsSection
+            items={localNews.slice(0, 5)}
+            loading={news.loading || locating}
+            loadingMore={localNewsLoadingMore}
+            error={news.error}
+            locationLabel={placeLabel}
+            available={Math.min(localNewsAvailable, 5)}
+            onLoadMore={handleLoadMoreLocalNews}
+          />
+        </div>
       </aside>
+      </div>
 
       <PeopleSearchSheet
         open={peopleOpen}

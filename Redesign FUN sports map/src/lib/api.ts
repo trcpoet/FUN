@@ -688,6 +688,30 @@ export async function fetchFeedMediaPosts(params: {
   return { data: filtered.slice(0, cap), error: null };
 }
 
+/** Who posted something: a name and a picture, for the feed's author rows. */
+export type ProfileSummary = { id: string; name: string | null; avatarUrl: string | null };
+
+/**
+ * Names and pictures for a batch of profiles, in one read.
+ *
+ * `get_unified_feed` returns `created_by` and nothing else about the author, so the feed asks
+ * for the people on screen together — the same lookup `fetchFeedMediaPosts` does for photos,
+ * and readable for the same reason: the feed is for members, and profiles are `to
+ * authenticated`. Capped so a long scroll never turns into one enormous `in (...)`.
+ */
+export async function fetchProfileSummaries(ids: string[]): Promise<{ data: ProfileSummary[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const unique = [...new Set(ids.filter(Boolean))].slice(0, 200);
+  if (unique.length === 0) return { data: [], error: null };
+  const { data, error } = await supabase.from("profiles").select("id, display_name, avatar_url").in("id", unique);
+  if (error) return { data: [], error: new Error(error.message) };
+  const rows = (data ?? []) as { id: string; display_name?: string | null; avatar_url?: string | null }[];
+  return {
+    data: rows.map((r) => ({ id: r.id, name: r.display_name ?? null, avatarUrl: r.avatar_url ?? null })),
+    error: null,
+  };
+}
+
 /** @deprecated Use `fetchFeedMediaPosts({ scope: "public" })`. Thin wrapper for existing callers. */
 export function fetchPublicFeedMediaPosts(params: {
   limit?: number;

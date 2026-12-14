@@ -852,7 +852,9 @@ export default function App() {
    */
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get("host") !== "1") return;
+    // `?host=1` opens the create sheet for a game, `?host=note` for a map note (the feed's composer).
+    const hostKind = params.get("host");
+    if (hostKind !== "1" && hostKind !== "note") return;
     const strip = () => {
       params.delete("host");
       navigate(
@@ -866,7 +868,7 @@ export default function App() {
       return;
     }
     void (async () => {
-      if (!(await ensureSession("create"))) {
+      if (!(await ensureSession(hostKind === "note" ? "note" : "create"))) {
         strip();
         return;
       }
@@ -874,7 +876,7 @@ export default function App() {
       setCreateGameLocationLabel(null);
       setCreateGameSource("here");
       setCreateFromVenue(null);
-      setCreateGameKind("game");
+      setCreateGameKind(hostKind === "note" ? "note" : "game");
       setCreateGameOpen(true);
       strip();
     })();

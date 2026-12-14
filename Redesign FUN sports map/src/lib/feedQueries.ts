@@ -3,6 +3,7 @@ import {
   fetchLiveNearby,
   fetchLocalNews,
   fetchMyFollowedIds,
+  fetchProfileSummaries,
   fetchUnifiedFeed,
   getGamesNearby,
   getSimilarAthletes,
@@ -103,6 +104,19 @@ export const feedQueries = {
     key: `feed:suggested:${who(userId)}:${at(c)}:${radiusKm}`,
     fetch: () => orThrow(getSuggestedGames({ lat: c.lat, lng: c.lng, radiusKm, limit: 12 })),
   }),
+
+  /** Names and pictures for the authors on screen, keyed by profile id (JSON-safe for the cache). */
+  authors: (ids: string[]): FeedQuery<Record<string, { name: string | null; avatarUrl: string | null }>> => {
+    const sorted = [...new Set(ids.filter(Boolean))].sort();
+    return {
+      key: `feed:authors:${sorted.join(",")}`,
+      fetch: async () => {
+        const r = await fetchProfileSummaries(sorted);
+        if (r.error) throw r.error;
+        return Object.fromEntries(r.data.map((p) => [p.id, { name: p.name, avatarUrl: p.avatarUrl }]));
+      },
+    };
+  },
 
   nearbyGames: (userId: string | null, c: Coords, radiusKm: number): FeedQuery<GameRow[]> => ({
     key: `feed:games:${who(userId)}:${at(c)}:${radiusKm}`,
