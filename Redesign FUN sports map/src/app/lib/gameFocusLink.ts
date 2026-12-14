@@ -8,10 +8,13 @@ import type { GameRow } from "../../lib/supabase";
  * away used to end in "That game isn't on the map anymore". A link that carries the game's
  * (public) location needs no lookup: the map moves there and opens the card when it loads.
  */
-export function gameFocusPath(g: Pick<GameRow, "id" | "lat" | "lng">): string {
+export function gameFocusPath(g: Pick<GameRow, "id" | "lat" | "lng"> & { visibility?: string | null }): string {
   const id = `focusGameId=${encodeURIComponent(g.id)}`;
+  // Only a public game's place goes in the address: a friends-only or invite-only game's stays
+  // behind the members' lookup, rather than in a URL that can be copied.
+  const isPublic = (g.visibility ?? "public") === "public";
   const near =
-    Number.isFinite(g.lat) && Number.isFinite(g.lng) ? `&near=${g.lat.toFixed(5)},${g.lng.toFixed(5)}` : "";
+    isPublic && Number.isFinite(g.lat) && Number.isFinite(g.lng) ? `&near=${g.lat.toFixed(5)},${g.lng.toFixed(5)}` : "";
   return `/?${id}${near}`;
 }
 
