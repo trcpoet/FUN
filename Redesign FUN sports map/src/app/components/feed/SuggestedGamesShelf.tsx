@@ -74,7 +74,20 @@ export function SuggestedGamesShelf(props: {
   const inMySports = useMemo(() => (rows ?? []).filter((g) => g.sport_match), [rows]);
   const topSport = props.mySports?.[0];
 
-  if ((lat == null || lng == null) && !props.locating) return null;
+  // No position: nothing to rank, but the full list (which explains location itself) stays a tap away.
+  if ((lat == null || lng == null) && !props.locating) {
+    if (!props.onSeeAll) return null;
+    return (
+      <button
+        type="button"
+        onClick={props.onSeeAll}
+        className="flex w-full items-center justify-between rounded-[20px] bg-surface-1/70 px-4 py-3 text-left text-sm font-semibold text-white transition-colors hover:bg-surface-2"
+      >
+        Games near you
+        <span className="text-primary">See all</span>
+      </button>
+    );
+  }
 
   return (
     <section className="space-y-4">
@@ -88,7 +101,7 @@ export function SuggestedGamesShelf(props: {
             {inMySports.length > 0 ? "Your sports, nearest and soonest" : "Ranked by sport, time and distance"}
           </p>
         </div>
-        {props.onSeeAll && rows && rows.length > 0 ? (
+        {props.onSeeAll ? (
           <button
             type="button"
             onClick={props.onSeeAll}

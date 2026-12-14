@@ -906,7 +906,8 @@ export default function App() {
     }
     hostHandledRef.current = location.key;
     void (async () => {
-      if (!(await ensureSession(hostKind === "note" ? "note" : "create"))) {
+      // A guest signs in and comes back to this same request, which then opens the sheet.
+      if (!(await ensureSession(hostKind === "note" ? "note" : "create", `/?host=${hostKind}`))) {
         strip();
         return;
       }

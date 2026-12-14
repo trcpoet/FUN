@@ -275,6 +275,11 @@ export default function Feed() {
   const [peopleOpen, setPeopleOpen] = useState(false);
   const { notifications, loading: notificationsLoading, markRead } = useNotifications({ limit: 12 });
   const { coords, locating, unavailable } = useApproxLocation();
+  /**
+   * Matching turned on here. The write can succeed while the profile re-read behind it fails,
+   * and then the profile still says off: the controls trust the successful write.
+   */
+  const [discoveryTurnedOn, setDiscoveryTurnedOn] = useState(false);
   const {
     avatarUrl: myAvatarUrl,
     athleteProfile,
@@ -282,6 +287,7 @@ export default function Feed() {
     loading: myProfileLoading,
     updateProfile: updateMyProfileFields,
   } = useMyProfile();
+  const discoverable = discoverableForMatching || discoveryTurnedOn;
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   /*
@@ -308,7 +314,7 @@ export default function Feed() {
   // Players like you: the Similar view, the phone's shelf, and the desktop rail — which is beside
   // every tab, so the read runs on every tab. Disabled, it would hand the rail an empty list
   // that reads as "nobody within 25 km".
-  const similar = useQuery(coords && discoverableForMatching ? feedQueries.similar(userId, coords) : null, FEED_TTL_MS);
+  const similar = useQuery(coords && discoverable ? feedQueries.similar(userId, coords) : null, FEED_TTL_MS);
   // Who you follow: the Following stream, and the Follow buttons beside every tab.
   const following = useQuery(userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
   // The rail's three games — the same entry the shelf and the map's prefetch fill.
@@ -464,6 +470,7 @@ export default function Feed() {
     setEnablingDiscovery(false);
     // Say why it is still off, and leave the button there to try again.
     if (err) toast.error("Couldn't turn on matching", { description: err.message });
+    else setDiscoveryTurnedOn(true);
   }, [updateMyProfileFields]);
 
   /** Players like you, in the stream on a phone (the rail has it on a wide screen). */
@@ -471,7 +478,7 @@ export default function Feed() {
     <section aria-label="Players like you" className="space-y-3 lg:hidden">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-base font-bold text-white">Players like you</h2>
-        {discoverableForMatching ? (
+        {discoverable ? (
           <button type="button" onClick={() => setTab("similar")} className="text-sm font-semibold text-primary hover:underline">
             See all
           </button>
@@ -480,8 +487,11 @@ export default function Feed() {
       <PlayersLikeYou
         layout="shelf"
         athletes={(similar.data ?? EMPTY).slice(0, 8)}
-        loading={similar.loading}
-        discoverable={discoverableForMatching}
+        loading={similar.loading || (locating && !coords)}
+        noLocation={unavailable}
+        error={similar.error && !similar.data ? friendlyRpcError(similar.error, "athlete matching") : null}
+        onRetry={similar.refetch}
+        discoverable={discoverable}
         enabling={enablingDiscovery}
         onEnable={handleEnableDiscovery}
         followedIds={followedIds}
@@ -717,7 +727,7 @@ export default function Feed() {
               <div className="flex justify-center py-20" aria-hidden>
                 <Loader2 className="size-6 animate-spin text-primary" />
               </div>
-            ) : !discoverableForMatching ? (
+            ) : !discoverable ? (
               <div className="text-center py-20">
                 <div className="size-20 bg-white/[0.03] border border-white/5 rounded-full flex items-center justify-center mx-auto mb-6">
                   <Users className="size-8 text-muted-foreground" />
@@ -927,13 +937,16 @@ export default function Feed() {
         <div className="sticky top-[136px] max-h-[calc(100dvh-152px)] space-y-4 overflow-y-auto pb-4 scrollbar-hide">
           <RailCard
             title="Players like you"
-            action={discoverableForMatching ? { label: "See all", onClick: () => setTab("similar") } : undefined}
+            action={discoverable ? { label: "See all", onClick: () => setTab("similar") } : undefined}
           >
             <PlayersLikeYou
               layout="rail"
               athletes={(similar.data ?? EMPTY).slice(0, 4)}
-              loading={similar.loading}
-              discoverable={discoverableForMatching}
+              loading={similar.loading || (locating && !coords)}
+              noLocation={unavailable}
+              error={similar.error && !similar.data ? friendlyRpcError(similar.error, "athlete matching") : null}
+              onRetry={similar.refetch}
+              discoverable={discoverable}
               enabling={enablingDiscovery}
               onEnable={handleEnableDiscovery}
               followedIds={followedIds}
@@ -958,8 +971,9 @@ export default function Feed() {
             available={localNewsAvailable}
             // First "Show more" opens what is already loaded; after that it loads more.
             onLoadMore={() => {
-              if (!railNewsOpen && localNews.length > 5) setRailNewsOpen(true);
-              else handleLoadMoreLocalNews();
+              // Open on the first tap; fetch only when nothing already loaded is still hidden.
+              setRailNewsOpen(true);
+              if (railNewsOpen || localNews.length <= 5) handleLoadMoreLocalNews();
             }}
           />
         </div>
