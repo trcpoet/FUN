@@ -446,6 +446,10 @@ export default function App() {
    * again and opens it.
    */
   const focusLookupRef = useRef<string | null>(null);
+  /** Each focus link is its own attempt: a give-up timer belongs to the attempt that set it. */
+  const focusAttemptRef = useRef(0);
+  const focusGiveUpTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(focusGiveUpTimerRef.current), []);
 
   // Deep link from Feed → map game focus.
   useEffect(() => {
@@ -460,10 +464,18 @@ export default function App() {
       if (nearbyLoading) return;
       if (focusLookupRef.current === gid) return;
       focusLookupRef.current = gid;
+      window.clearTimeout(focusGiveUpTimerRef.current);
+      const attempt = ++focusAttemptRef.current;
       const giveUp = () => {
         const qs = new URLSearchParams(window.location.search);
-        // Found meanwhile, or the person has moved on: nothing to say.
-        if (focusLookupRef.current !== gid || window.location.pathname !== "/" || qs.get("focusGameId") !== gid) {
+        // Found meanwhile, superseded by another link (even to the same game), or the person has
+        // moved on: nothing to say.
+        if (
+          focusAttemptRef.current !== attempt ||
+          focusLookupRef.current !== gid ||
+          window.location.pathname !== "/" ||
+          qs.get("focusGameId") !== gid
+        ) {
           return;
         }
         focusLookupRef.current = null;
@@ -486,11 +498,12 @@ export default function App() {
         handleCenterOnCoords(coords);
         // Located but never loaded (ended, cancelled, not visible to you): say so
         // rather than leave the map silently somewhere else.
-        window.setTimeout(giveUp, 12_000);
+        focusGiveUpTimerRef.current = window.setTimeout(giveUp, 12_000);
       });
       return;
     }
     focusLookupRef.current = null;
+    window.clearTimeout(focusGiveUpTimerRef.current);
     // Ensure venues + notes fetch around the deep-linked point (otherwise the map can look empty).
     setMapSearchLocation({ lat: game.lat, lng: game.lng });
     setMapSearchLocationName(game.location_label?.trim() || null);

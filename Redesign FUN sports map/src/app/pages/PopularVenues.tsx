@@ -5,7 +5,9 @@ import { toast } from "sonner";
 import { useApproxLocation } from "../../hooks/useGeolocation";
 import { useGoBack } from "../../hooks/useGoBack";
 import { cachedAsync, cachePeek } from "../../lib/requestCache";
-import { FEED_TTL_MS, nearbyGamesKey, nearbyVenuesKey } from "../../lib/feedQueries";
+import { FEED_TTL_MS, feedQueries, nearbyGamesKey, nearbyVenuesKey } from "../../lib/feedQueries";
+import { useQuery } from "../../hooks/useCachedQuery";
+import { gameVisibleToViewer } from "../lib/gameFilters";
 import { useAuth } from "../contexts/AuthContext";
 import { fetchSportsVenuesFromDb } from "../lib/sportsVenues";
 import { rankHotPickVenues, pickActiveVenues, splitGamesByLiveness, type HotPickVenue } from "../lib/hotPicks";
@@ -29,9 +31,15 @@ import { venueMatchesQuery } from "../lib/venueSearch";
 import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
 import { gameFocusPath } from "../lib/gameFocusLink";
 
-/** A games read, and whose: a member's read can list games only they may see. */
-type GameRead = { viewer: string | null; games: GameRow[]; readAt: number };
+/**
+ * A games read: whose (a member's read can list games only they may see) and where (a read for
+ * another place is never shown as this place's games, even while its replacement fails).
+ */
+type GameRead = { viewer: string | null; at: string | null; games: GameRow[]; readAt: number };
 const NO_GAMES: GameRow[] = [];
+const NO_FOLLOWS: Set<string> = new Set();
+/** A failed saved-list read tries again on its own, after these waits, and when the device is back online. */
+const SAVED_RETRY_MS = [5_000, 15_000, 45_000];
 
 /**
  * The page opens on every venue within 25 km — all of them, since the read stopped
@@ -124,15 +132,23 @@ export default function PopularVenues() {
    */
   const [gameRead, setGameRead] = useState<GameRead | null>(() => {
     const hit = coords ? cachePeek<GameRow[]>(nearbyGamesKey(userId, coords, START_RADIUS_KM)) : undefined;
-    return hit ? { viewer: userId, games: hit, readAt: Date.now() } : null;
+    return hit ? { viewer: userId, at: centerKey, games: hit, readAt: Date.now() } : null;
   });
   const [gamesLoading, setGamesLoading] = useState(false);
   const [gamesFailed, setGamesFailed] = useState(false);
   const [gamesRetry, setGamesRetry] = useState(0);
-  // Only the signed-in viewer's own read is ever shown. After a sign-out (or a switch of
-  // account) the last read is withheld on the very next render, before its replacement lands.
-  const gamesCurrent = gameRead != null && gameRead.viewer === userId;
-  const games = gamesCurrent ? gameRead.games : NO_GAMES;
+  // Only the signed-in viewer's own read, for this place, is ever shown. After a sign-out (or a
+  // switch of account, or a move) the last read is withheld on the very next render, before its
+  // replacement lands.
+  const gamesCurrent = gameRead != null && gameRead.viewer === userId && gameRead.at === centerKey;
+  // Discovery rules, as on the map: a member's read can carry friends-only and invite-only games
+  // the server didn't filter; show only what this viewer may discover.
+  const following = useQuery(userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
+  const followedIds = following.data ?? NO_FOLLOWS;
+  const games = useMemo(
+    () => (gamesCurrent ? gameRead.games.filter((g) => gameVisibleToViewer(g, userId, followedIds)) : NO_GAMES),
+    [gamesCurrent, gameRead, userId, followedIds],
+  );
   const gamesReadAt = gamesCurrent ? gameRead.readAt : 0;
   const [loading, setLoading] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
@@ -291,6 +307,7 @@ export default function PopularVenues() {
   useEffect(() => {
     if (!coords) return;
     const viewer = userId;
+    const at = centerKey;
     let cancelled = false;
     setGamesLoading(true);
     void cachedAsync(nearbyGamesKey(viewer, coords, radiusKm), FEED_TTL_MS, async () => {
@@ -300,7 +317,7 @@ export default function PopularVenues() {
     })
       .then((list) => {
         if (cancelled) return;
-        setGameRead({ viewer, games: list, readAt: Date.now() });
+        setGameRead({ viewer, at, games: list, readAt: Date.now() });
         setGamesFailed(false);
       })
       .catch(() => {
@@ -312,22 +329,37 @@ export default function PopularVenues() {
     return () => {
       cancelled = true;
     };
-  }, [coords?.lat, coords?.lng, radiusKm, userId, gamesRetry]);
+  }, [coords?.lat, coords?.lng, centerKey, radiusKm, userId, gamesRetry]);
 
   // Which venues the member has saved: their own list, once — a member saves a handful, while
   // the page lists thousands, so sending every id on the page to ask about each was backwards.
+  // Unknown stays unknown — an empty set would show every saved venue as unsaved — so the
+  // bookmarks wait, and a failed read tries again by itself rather than needing a reload.
+  const [savedAttempt, setSavedAttempt] = useState(0);
   useEffect(() => {
     if (!userId) return;
     const viewer = userId;
     let cancelled = false;
+    let timer: number | undefined;
+    const again = () => {
+      if (!cancelled) setSavedAttempt((n) => n + 1);
+    };
     void fetchMySavedVenues(500).then(({ data, error }) => {
-      // Unknown stays unknown: an empty set would show every saved venue as unsaved.
-      if (!cancelled && !error) setSaved({ viewer, ids: new Set(data.map((r) => r.venue_id)) });
+      if (cancelled) return;
+      if (!error) {
+        setSaved({ viewer, ids: new Set(data.map((r) => r.venue_id)) });
+        return;
+      }
+      const wait = SAVED_RETRY_MS[savedAttempt];
+      if (wait !== undefined) timer = window.setTimeout(again, wait);
     });
+    window.addEventListener("online", again);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", again);
     };
-  }, [userId]);
+  }, [userId, savedAttempt]);
 
   /** Toggles in flight, by account and venue: one at a time per bookmark. */
   const savingRef = useRef<Set<string>>(new Set());
