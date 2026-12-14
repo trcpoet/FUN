@@ -90,8 +90,9 @@ export function rankGameRows(
 export function splitGamesByLiveness(
   games: GameRow[],
   opts: { primarySports?: string[] } = {},
+  /** The clock to judge by; a summary passes its own so all its fields agree. */
+  now: number = Date.now(),
 ): { live: GameRow[]; upcoming: GameRow[]; ended: GameRow[] } {
-  const now = Date.now();
   const live: GameRow[] = [];
   const upcoming: GameRow[] = [];
   const ended: GameRow[] = [];

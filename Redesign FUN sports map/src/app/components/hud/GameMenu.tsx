@@ -18,7 +18,9 @@ import {
 import type { ArtSpec } from "../../../lib/shop/art";
 import { ProductIllustration } from "../shop/art/ProductIllustration";
 import { cn } from "../ui/utils";
-import { badgeText, hudItemsFor, type HudItem, type HudItemId } from "./hudNav";
+import { HUD_PRIMARY, HUD_SECONDARY, badgeText, hudItemsFor, type HudItem, type HudItemId } from "./hudNav";
+
+const isSoon = (id: HudItemId) => [...HUD_PRIMARY, ...HUD_SECONDARY].some((i) => i.id === id && i.soon);
 
 export type GameMenuCounts = {
   bag: number;
@@ -86,7 +88,8 @@ const DEFAULT_ART: [ArtSpec, ArtSpec] = [
 
 function artFor(sport: string | null): [ArtSpec, ArtSpec] {
   const key = (sport ?? "").trim().toLowerCase();
-  return SHOP_ART[key] ?? DEFAULT_ART;
+  // Own keys only: a stored sport like "constructor" must not reach Object.prototype.
+  return Object.prototype.hasOwnProperty.call(SHOP_ART, key) ? SHOP_ART[key]! : DEFAULT_ART;
 }
 
 function sportWord(sport: string | null): string | null {
@@ -122,7 +125,8 @@ export default function GameMenu({
   // dismiss returns it to the button that opened the menu.
   const pickedRef = useRef(false);
   const pick = (id: HudItemId) => {
-    pickedRef.current = true;
+    // "Soon" only shows a toast — nothing else takes focus, so it goes back to the launcher.
+    pickedRef.current = !isSoon(id);
     onOpenChange(false);
     onSelect(id);
   };

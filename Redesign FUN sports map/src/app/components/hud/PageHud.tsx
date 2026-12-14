@@ -47,13 +47,25 @@ export function PageMapButton({
  * The game menu from any page: the same Shop, Feed, Nearby, Train, Messages and Settings the
  * Orb opens on the map, so moving between pillars never means going back to the map first.
  */
-export function PageMenuButton({ className }: { className?: string }) {
+export function PageMenuButton({
+  className,
+  player,
+}: {
+  className?: string;
+  /**
+   * The page's own copy of you, when it has one (Profile). This button's profile read is its own
+   * and does not hear a save made on the same page, so the page passes what it shows.
+   */
+  player?: { name: string | null; avatarUrl: string | null; favoriteSport: string | null };
+}) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isGuest = !user;
-  const { displayName, avatarUrl, athleteProfile } = useMyProfile();
+  const me = useMyProfile();
   const bag = useShopCartCount();
-  const { total: messages } = useUnread();
+  const { total: unread } = useUnread();
+  // Counts are an account's: a guest — or a sign-out racing a refresh — never shows one.
+  const messages = isGuest ? 0 : unread;
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const [gate, setGate] = useState<{ action: SignInGateAction; returnTo: string } | null>(null);
@@ -86,7 +98,7 @@ export function PageMenuButton({ className }: { className?: string }) {
         open={open}
         onOpenChange={setOpen}
         isGuest={isGuest}
-        player={{ name: displayName, avatarUrl, favoriteSport: athleteProfile.favoriteSport ?? null }}
+        player={player ?? { name: me.displayName, avatarUrl: me.avatarUrl, favoriteSport: me.athleteProfile.favoriteSport ?? null }}
         counts={{ bag, messages, alerts: 0 }}
         onSelect={onSelect}
         onOpenProfile={() => navigate("/profile")}

@@ -273,6 +273,7 @@ export default function Profile() {
 
       <ProfileHubHeader
         onBack={() => navigate("/")}
+        menuPlayer={{ name: displayName, avatarUrl, favoriteSport: athleteProfile.favoriteSport ?? null }}
         onOpenSettings={() => {
           navigate("/profile?settings=1");
           setEditOpen(true);
