@@ -32,7 +32,10 @@ export function EventPageShell({
   placeLabel: string | null;
   onBack: () => void;
   backLabel: string;
-  /** A top-level page (Nearby): its way back is the world, shown as the Map button. */
+  /**
+   * A top-level page (Nearby): its way back is the world, shown as the Map button — which opens
+   * the map, wherever the page was opened from (`onBack` is not used then).
+   */
   backToMap?: boolean;
   raysColor?: string;
   /** A row under the bar that stays with it (the sport filters). */
@@ -48,7 +51,7 @@ export function EventPageShell({
       <header className="sticky top-0 z-50 border-b border-white/[0.05] bg-black/45 backdrop-blur-2xl">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
           {backToMap ? (
-            <PageMapButton onClick={onBack} label={backLabel} />
+            <PageMapButton label={backLabel} />
           ) : (
             <button
               type="button"

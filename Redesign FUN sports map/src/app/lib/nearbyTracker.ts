@@ -76,7 +76,7 @@ export function summarizeNearby(
   const activeIds = new Set(active.map((v) => v.id));
   const closest = withGames.filter((v) => !activeIds.has(v.id)).slice(0, closestLimit);
 
-  const { live, upcoming } = splitGamesByLiveness(games as GameRow[]);
+  const { live, upcoming } = splitGamesByLiveness(games as GameRow[], {}, nowMs);
 
   return {
     center,

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { useApproxLocation } from "../../hooks/useGeolocation";
 import { useGoBack } from "../../hooks/useGoBack";
 import { cachedAsync, cachePeek } from "../../lib/requestCache";
-import { FEED_TTL_MS, venuesKey } from "../../lib/feedQueries";
+import { FEED_TTL_MS, nearbyGamesKey, nearbyVenuesKey } from "../../lib/feedQueries";
 import { useAuth } from "../contexts/AuthContext";
 import { fetchSportsVenuesFromDb } from "../lib/sportsVenues";
 import { rankHotPickVenues, pickActiveVenues, splitGamesByLiveness, type HotPickVenue } from "../lib/hotPicks";
@@ -27,9 +27,11 @@ import { SignInGate } from "../components/SignInGate";
 import { cn } from "../components/ui/utils";
 import { venueMatchesQuery } from "../lib/venueSearch";
 import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
+import { gameFocusPath } from "../lib/gameFocusLink";
 
-/** What one read of the page holds: the venues (games attached) and every game around. */
-type NearbyPayload = { venues: HotPickVenue[]; games: GameRow[] };
+/** A games read, and whose: a member's read can list games only they may see. */
+type GameRead = { viewer: string | null; games: GameRow[]; readAt: number };
+const NO_GAMES: GameRow[] = [];
 
 /**
  * The page opens on every venue within 25 km — all of them, since the read stopped
@@ -113,19 +115,32 @@ export default function PopularVenues() {
   const centerKey = coords ? `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}` : null;
   // The first ring's ranking from last time, if there is one: a revisit opens on the
   // grid while it refreshes, rather than on placeholders.
-  const [venues, setVenues] = useState<HotPickVenue[]>(
-    () => (coords && cachePeek<NearbyPayload>(venuesKey(userId, coords, START_RADIUS_KM))?.venues) || [],
+  const [venueRows, setVenueRows] = useState<HotPickVenue[]>(
+    () => (coords && cachePeek<HotPickVenue[]>(nearbyVenuesKey(coords, START_RADIUS_KM))) || [],
   );
-  const [games, setGames] = useState<GameRow[]>(
-    () => (coords && cachePeek<NearbyPayload>(venuesKey(userId, coords, START_RADIUS_KM))?.games) || [],
-  );
+  /**
+   * Games are read apart from venues, so neither failure hides the other: a directory still
+   * renders without games, and games still list when the directory can't load.
+   */
+  const [gameRead, setGameRead] = useState<GameRead | null>(() => {
+    const hit = coords ? cachePeek<GameRow[]>(nearbyGamesKey(userId, coords, START_RADIUS_KM)) : undefined;
+    return hit ? { viewer: userId, games: hit, readAt: Date.now() } : null;
+  });
+  const [gamesLoading, setGamesLoading] = useState(false);
+  const [gamesFailed, setGamesFailed] = useState(false);
+  const [gamesRetry, setGamesRetry] = useState(0);
+  // Only the signed-in viewer's own read is ever shown. After a sign-out (or a switch of
+  // account) the last read is withheld on the very next render, before its replacement lands.
+  const gamesCurrent = gameRead != null && gameRead.viewer === userId;
+  const games = gamesCurrent ? gameRead.games : NO_GAMES;
+  const gamesReadAt = gamesCurrent ? gameRead.readAt : 0;
   const [loading, setLoading] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
   const [placeLabel, setPlaceLabel] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   /** The first fetch has settled, so an empty list means "none", not "not yet". */
   const [loadedOnce, setLoadedOnce] = useState(
-    () => coords != null && cachePeek(venuesKey(userId, coords, START_RADIUS_KM)) !== undefined,
+    () => coords != null && cachePeek(nearbyVenuesKey(coords, START_RADIUS_KM)) !== undefined,
   );
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -145,8 +160,12 @@ export default function PopularVenues() {
   const [expanded, setExpanded] = useState<Map<string, number>>(new Map());
   /** How many cards the single-sport grid shows. */
   const [filteredShown, setFilteredShown] = useState(FILTERED_PAGE);
-  /** Venues the member has saved; null until known, so a bookmark never flickers. */
-  const [savedIds, setSavedIds] = useState<Set<string> | null>(null);
+  /**
+   * Venues the member has saved, and whose list it is; null until known, so a bookmark never
+   * flickers. Read through `savedIds`, which shows a list only to the account it belongs to.
+   */
+  const [saved, setSaved] = useState<{ viewer: string; ids: Set<string> } | null>(null);
+  const savedIds = userId && saved?.viewer === userId ? saved.ids : null;
   /** A guest reached for the bookmark: ask for an account, then come back here. */
   const [saveGate, setSaveGate] = useState(false);
 
@@ -165,11 +184,18 @@ export default function PopularVenues() {
     );
   const [query, setQuery] = useState("");
   const searching = query.trim().length > 0;
+  // Each game is attached once, to its nearest venue, over the whole list. Same 120 m discovery
+  // radius the venue panel lists games at — not the tighter 42 m absorb radius, which is about
+  // pins covering each other on the map.
+  const venues = useMemo(() => {
+    if (games.length === 0) return venueRows;
+    const { anchored } = partitionGamesByVenue(games, venueRows, VENUE_GAME_LIST_RADIUS_METERS, gamesReadAt);
+    return anchored.size ? venueRows.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v)) : venueRows;
+  }, [venueRows, games, gamesReadAt]);
   const matched = useMemo(
     () => (searching ? venues.filter((v) => venueMatchesQuery(v, query)) : venues),
     [venues, query, searching],
   );
-
   const groups = useMemo(() => groupVenuesBySport(venues), [venues]);
   const active = useMemo(() => pickActiveVenues(venues, now), [venues, now]);
   // Cards in the sport grids only care about live-or-not, so round the clock down and let
@@ -213,56 +239,31 @@ export default function PopularVenues() {
     let cancelled = false;
     setLoading(true);
 
-    // Games are advisory: if the RPC fails the page still renders as a place directory, which
-    // is the whole point of having place quality as the always-on layer. Venues are not: a
-    // failed read throws, so it is never cached as "nothing here".
-    void cachedAsync(venuesKey(userId, coords, radiusKm), FEED_TTL_MS, async () => {
-      const [outcome, gamesResult] = await Promise.all([
-        // Every venue in the circle — or, past the first, only the new ring.
-        fetchSportsVenuesFromDb({
-          lat: coords.lat,
-          lng: coords.lng,
-          radiusKm,
-          minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
-        }),
-        // The guest-safe pair (`pickReadRpc`): a guest reads the wrapper that names no host.
-        fetchGamesNearPoint(coords.lat, coords.lng, radiusKm).catch(() => ({ data: [] as GameRow[], error: null })),
-      ]);
+    // Venue rows are public, so every viewer shares this entry. A failed read throws, so it is
+    // never cached as "nothing here".
+    void cachedAsync(nearbyVenuesKey(coords, radiusKm), FEED_TTL_MS, async () => {
+      // Every venue in the circle — or, past the first, only the new ring.
+      const outcome = await fetchSportsVenuesFromDb({
+        lat: coords.lat,
+        lng: coords.lng,
+        radiusKm,
+        minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
+      });
       // "empty" and "uncached" are answers (nothing imported here yet); "unavailable" is not.
       if (outcome.status === "unavailable") throw new Error(outcome.error);
       const ring = rankHotPickVenues(outcome.status === "ok" ? outcome.geojson : null, { center: coords });
-
       // A ring lies wholly outside the list it extends, so appending keeps nearest-first.
       const known = new Set(before.map((v) => v.id));
-      const merged = [
-        ...before.map((v) => (v.games.length ? { ...v, games: [] } : v)),
-        ...ring.filter((v) => !known.has(v.id)),
-      ];
-
-      // Over the whole list, not just the ring: a game is attached once, to its nearest venue.
-      // Same 120 m discovery radius the venue panel lists games at — not the tighter 42 m
-      // absorb radius, which is about pins covering each other on the map.
-      const { anchored } = partitionGamesByVenue(
-        gamesResult?.data ?? [],
-        merged,
-        VENUE_GAME_LIST_RADIUS_METERS,
-        Date.now(),
-      );
-      const payload: NearbyPayload = {
-        venues: merged.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v)),
-        games: gamesResult?.data ?? [],
-      };
-      return payload;
+      return [...before, ...ring.filter((v) => !known.has(v.id))];
     })
-      .then(({ venues: withGames, games: around }) => {
+      .then((list) => {
         if (cancelled) return;
-        setGames(around);
-        listRef.current = { centerKey, radiusKm, venues: withGames };
+        listRef.current = { centerKey, radiusKm, venues: list };
         // The end is an empty ring — never "the count stopped growing", which the old
         // 1,000-row cap made happen in every dense area — or the furthest ring there is.
-        if (extending && withGames.length <= before.length) setReachedEnd(true);
+        if (extending && list.length <= before.length) setReachedEnd(true);
         if (radiusKm >= MAX_RADIUS_KM) setReachedEnd(true);
-        setVenues(withGames);
+        setVenueRows(list);
         setLoadFailed(false);
       })
       .catch(() => {
@@ -283,45 +284,86 @@ export default function PopularVenues() {
     return () => {
       cancelled = true;
     };
-  }, [coords?.lat, coords?.lng, centerKey, radiusKm, userId, retryNonce]);
+  }, [coords?.lat, coords?.lng, centerKey, radiusKm, retryNonce]);
+
+  // Games in the same circle, through the guest-safe pair (`pickReadRpc`): a guest reads the
+  // wrapper that names no one. Read per viewer, and a failure is a failure, never "no games".
+  useEffect(() => {
+    if (!coords) return;
+    const viewer = userId;
+    let cancelled = false;
+    setGamesLoading(true);
+    void cachedAsync(nearbyGamesKey(viewer, coords, radiusKm), FEED_TTL_MS, async () => {
+      const { data, error } = await fetchGamesNearPoint(coords.lat, coords.lng, radiusKm);
+      if (error) throw error;
+      return data;
+    })
+      .then((list) => {
+        if (cancelled) return;
+        setGameRead({ viewer, games: list, readAt: Date.now() });
+        setGamesFailed(false);
+      })
+      .catch(() => {
+        if (!cancelled) setGamesFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setGamesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [coords?.lat, coords?.lng, radiusKm, userId, gamesRetry]);
 
   // Which venues the member has saved: their own list, once — a member saves a handful, while
   // the page lists thousands, so sending every id on the page to ask about each was backwards.
   useEffect(() => {
     if (!userId) return;
+    const viewer = userId;
     let cancelled = false;
-    void fetchMySavedVenues(500).then(({ data }) => {
-      if (!cancelled) setSavedIds(new Set(data.map((r) => r.venue_id)));
+    void fetchMySavedVenues(500).then(({ data, error }) => {
+      // Unknown stays unknown: an empty set would show every saved venue as unsaved.
+      if (!cancelled && !error) setSaved({ viewer, ids: new Set(data.map((r) => r.venue_id)) });
     });
     return () => {
       cancelled = true;
     };
   }, [userId]);
 
+  /** Toggles in flight, by account and venue: one at a time per bookmark. */
   const savingRef = useRef<Set<string>>(new Set());
-  const toggleSave = useCallback(async (venueId: string) => {
-    if (savingRef.current.has(venueId)) return;
-    savingRef.current.add(venueId);
-    // Optimistic: the bookmark is the feedback, so it must not wait on a round-trip.
-    let next = false;
-    setSavedIds((prev) => {
-      const s = new Set(prev ?? []);
-      next = !s.has(venueId);
-      if (next) s.add(venueId);
-      else s.delete(venueId);
-      return s;
-    });
-    const { saved, error } = await toggleSavedVenue(venueId);
-    savingRef.current.delete(venueId);
-    setSavedIds((prev) => {
-      const s = new Set(prev ?? []);
-      const confirmed = error ? !next : saved;
-      if (confirmed) s.add(venueId);
-      else s.delete(venueId);
-      return s;
-    });
-    if (error) toast.error("Couldn't save that", { description: error.message });
-  }, []);
+  const toggleSave = useCallback(
+    async (venueId: string) => {
+      const viewer = userId;
+      if (!viewer) return;
+      const key = `${viewer}:${venueId}`;
+      if (savingRef.current.has(key)) return;
+      savingRef.current.add(key);
+      // Only this account's list changes, and only while it is still the one on screen.
+      const update = (fn: (ids: Set<string>) => void) =>
+        setSaved((prev) => {
+          if (!prev || prev.viewer !== viewer) return prev;
+          const ids = new Set(prev.ids);
+          fn(ids);
+          return { viewer, ids };
+        });
+      // Optimistic: the bookmark is the feedback, so it must not wait on a round-trip.
+      let next = false;
+      update((ids) => {
+        next = !ids.has(venueId);
+        if (next) ids.add(venueId);
+        else ids.delete(venueId);
+      });
+      const result = await toggleSavedVenue(venueId);
+      savingRef.current.delete(key);
+      update((ids) => {
+        const confirmed = result.error ? !next : result.saved;
+        if (confirmed) ids.add(venueId);
+        else ids.delete(venueId);
+      });
+      if (result.error) toast.error("Couldn't save that", { description: result.error.message });
+    },
+    [userId],
+  );
 
   const lookFurther = () => {
     if (loading || reachedEnd) return;
@@ -354,8 +396,13 @@ export default function PopularVenues() {
   const moreRef = useLoadMoreSentinel(() => setFilteredShown((n) => n + FILTERED_PAGE), hasMore, filteredShown);
   useEffect(() => setFilteredShown(FILTERED_PAGE), [query]);
 
-  const { live: liveGames, upcoming: upcomingGames } = useMemo(() => splitGamesByLiveness(games), [games, coarseNow]); // eslint-disable-line react-hooks/exhaustive-deps
-  const openGame = useCallback((id: string) => navigate(`/?focusGameId=${encodeURIComponent(id)}`), [navigate]);
+  const { live: liveGames, upcoming: upcomingGames } = useMemo(
+    () => splitGamesByLiveness(games, {}, coarseNow),
+    [games, coarseNow],
+  );
+  // What the Games tab lists — live and coming up, not the ones that have ended.
+  const gameCount = liveGames.length + upcomingGames.length;
+  const openGame = useCallback((g: GameRow) => navigate(gameFocusPath(g)), [navigate]);
 
   const sportPills =
     view === "venues" && !searching && groups.length > 1 ? (
@@ -417,7 +464,7 @@ export default function PopularVenues() {
                 view === v ? "bg-primary text-primary-foreground" : "text-slate-300 hover:text-white",
               )}
             >
-              {v === "venues" ? "Venues" : `Games${games.length ? ` ${games.length}` : ""}`}
+              {v === "venues" ? "Venues" : `Games${gameCount ? ` ${gameCount}` : ""}`}
             </button>
           ))}
         </div>
@@ -447,7 +494,10 @@ export default function PopularVenues() {
           live={liveGames}
           upcoming={upcomingGames}
           nowMs={now}
-          loading={games.length === 0 && (loading || !loadedOnce)}
+          loading={!gamesCurrent && !gamesFailed}
+          failed={gamesFailed && gameCount === 0}
+          refreshing={gamesLoading}
+          onRetry={() => setGamesRetry((n) => n + 1)}
           onOpen={openGame}
         />
       ) : unavailable ? (
@@ -635,14 +685,39 @@ function GamesView({
   upcoming,
   nowMs,
   loading,
+  failed,
+  refreshing,
+  onRetry,
   onOpen,
 }: {
   live: GameRow[];
   upcoming: GameRow[];
   nowMs: number;
+  /** No read for this viewer yet. */
   loading: boolean;
-  onOpen: (id: string) => void;
+  /** The read failed and there is nothing to show: say so, never "no games". */
+  failed: boolean;
+  refreshing: boolean;
+  onRetry: () => void;
+  onOpen: (game: GameRow) => void;
 }) {
+  if (failed) {
+    return (
+      <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
+        <p className="text-sm font-bold text-slate-200">Couldn&apos;t load games</p>
+        <p className="mt-1 text-sm text-slate-400">Check your connection and try again.</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={refreshing}
+          className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-full bg-white/[0.08] px-5 text-sm font-semibold text-white transition-colors hover:bg-white/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-60"
+        >
+          {refreshing ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (loading) {
     return (
       <div className={EVENT_GRID} role="status" aria-label="Loading games">
@@ -664,7 +739,7 @@ function GamesView({
     <ul className={EVENT_GRID}>
       {list.map((g) => (
         <li key={g.id}>
-          <GameEventCard game={g} nowMs={nowMs} onOpen={() => onOpen(g.id)} />
+          <GameEventCard game={g} nowMs={nowMs} onOpen={() => onOpen(g)} />
         </li>
       ))}
     </ul>

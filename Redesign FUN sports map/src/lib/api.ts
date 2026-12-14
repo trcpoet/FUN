@@ -732,7 +732,7 @@ export function fetchPublicFeedMediaPosts(params: {
   return fetchFeedMediaPosts({ ...params, scope: "public" });
 }
 
-/** Single chronological stream: unified RPC rows + media posts (Explore tab “Global network”). */
+/** Single chronological stream: unified RPC rows + media posts (the feed's For you). */
 export type GlobalNetworkItem =
   | { type: "unified"; item: UnifiedFeedItem }
   | { type: "media"; item: FeedMediaPostRow; variant: "post" | "reel" };

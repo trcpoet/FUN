@@ -1159,6 +1159,13 @@ export function MapboxMap(props: MapboxMapProps) {
     [],
   );
 
+  // A venue chosen from outside the map (the Nearby tracker, a deep link) replaces an open game
+  // panel, exactly as tapping its pin does — two panels at once would leave the game behind the
+  // venue, to reappear when the venue closes.
+  useEffect(() => {
+    if (selectedVenue) setEventPopup(null);
+  }, [selectedVenue?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // —— Venue selection: center map on venue when sheet opens ——
   useEffect(() => {
     const map = mapRef.current;
@@ -3081,6 +3088,8 @@ export function MapboxMap(props: MapboxMapProps) {
     if (!map || !mapLoaded) return;
     lastWipedSearchEpochRef.current = mapSearchEpoch;
     venueClustersRef.current = [];
+    // The tracker ranks what the map holds; it holds nothing now, until the new area arrives.
+    onVenuesChangeRef.current?.({ type: "FeatureCollection", features: [] });
     if (venueGlLayersReady(map)) {
       (map.getSource(SRC_VENUE_POINTS) as import("mapbox-gl").GeoJSONSource).setData({
         type: "FeatureCollection",

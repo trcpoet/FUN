@@ -55,6 +55,8 @@ export function SuggestedGamesShelf(props: {
   onHostGame?: () => void;
   /** Your sports, so the empty state can name the one you are missing. */
   mySports?: string[];
+  /** The full list (Games near you). On a phone this shelf is the only way there. */
+  onSeeAll?: () => void;
 }) {
   const { lat, lng, onOpenGame } = props;
   const nowMs = useSharedNow(30_000);
@@ -80,12 +82,21 @@ export function SuggestedGamesShelf(props: {
         <div className="flex size-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
           <Sparkles className="size-4" />
         </div>
-        <div>
+        <div className="min-w-0 flex-1">
           <h2 className="text-sm font-black uppercase tracking-widest text-white">For you</h2>
           <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-tight text-muted-foreground">
             {inMySports.length > 0 ? "Your sports, nearest and soonest" : "Ranked by sport, time and distance"}
           </p>
         </div>
+        {props.onSeeAll && rows && rows.length > 0 ? (
+          <button
+            type="button"
+            onClick={props.onSeeAll}
+            className="shrink-0 rounded-full px-2 py-1 text-sm font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            See all
+          </button>
+        ) : null}
       </div>
 
       {rows === null && query.error ? (

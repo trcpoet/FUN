@@ -122,9 +122,20 @@ export const feedQueries = {
   }),
 };
 
-/** Shared by the Popular Venues page, whose rows are ranked client-side per radius. */
-export function venuesKey(userId: string | null, c: Coords, radiusKm: number): string {
-  return `feed:venues:${who(userId)}:${at(c)}:${radiusKm}`;
+/**
+ * The Nearby page's venues out to `radiusKm`, ranked client-side. Venue rows are public — the
+ * same for every viewer — so one entry serves guests and members alike.
+ */
+export function nearbyVenuesKey(c: Coords, radiusKm: number): string {
+  return `feed:venues:${at(c)}:${radiusKm}`;
+}
+
+/**
+ * The Nearby page's games. Not shared between viewers: a guest's read names no one and lists only
+ * what guests may see, a member's can include games only they can see.
+ */
+export function nearbyGamesKey(userId: string | null, c: Coords, radiusKm: number): string {
+  return `feed:nearby-games:${who(userId)}:${at(c)}:${radiusKm}`;
 }
 
 /**

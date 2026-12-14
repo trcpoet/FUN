@@ -25,6 +25,8 @@ type Props = {
   unreadCount?: number;
   onMarkRead?: (id: string) => void;
   className?: string;
+  /** Your profile as this page shows it, so the menu matches after a save here. */
+  menuPlayer?: { name: string | null; avatarUrl: string | null; favoriteSport: string | null };
 };
 
 export function ProfileHubHeader({
@@ -35,6 +37,7 @@ export function ProfileHubHeader({
   unreadCount = 0,
   onMarkRead,
   className,
+  menuPlayer,
 }: Props) {
   const navigate = useNavigate();
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -169,7 +172,7 @@ export function ProfileHubHeader({
                 <Settings className="size-5" />
               </button>
             ) : null}
-            <PageMenuButton />
+            <PageMenuButton player={menuPlayer} />
           </div>
         </div>
       </div>
