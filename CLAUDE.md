@@ -267,7 +267,8 @@ The app uses localStorage flags like `fun_profiles_athlete_column` to gracefully
 | `src/lib/guestRpc.ts` | Picks the member or guest read RPC by session, in one place |
 | `src/app/components/hud/` | The game HUD: the Orb and its game menu (`hudNav.ts` lists every destination), the Nearby tracker, the player badge, and `PageHud` (Map + menu buttons) on every page. No tab bar or side rail, by design |
 | `src/app/pages/PopularVenues.tsx` | `/nearby` (old `/feed/venues` redirects): venues and games near you, open to guests |
-| `src/app/pages/Feed.tsx` | For you / Following / Notes, a page at a time through `get_feed_page` (`useInfiniteFeed`); falls back to `get_unified_feed` while that migration is missing |
+| `src/app/pages/Feed.tsx` | For you / Following / Notes, a page at a time through `get_feed_page` (`useInfiniteFeed`); falls back to `get_unified_feed` while that migration is missing. A refresh re-reads every loaded page (`rereadFeed` in `src/lib/feedPages.ts`), so the reader keeps their place |
+| `src/app/pages/SavedPosts.tsx` | `/feed/saved`: everything saved, in tabs — posts and games (`feed_saves`), courts (`saved_venues`), gear (a link to `/shop/saved`) |
 | `src/lib/shop/` | Shop data layer: `shopApi.ts` (re-exported by `api.ts`), filters, bag store, pure logic |
 | `src/app/pages/shop/` | `/shop`, `/shop/browse`, `/shop/p/:slug`, `/shop/cart`, `/shop/saved`, `/shop/orders[/:id]` |
 | `server/lib/shopCatalog.ts` | The catalog as data (seeded by `scripts/seed-shop.mts`) |

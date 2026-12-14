@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatDistanceKm, formatEventDay, formatEventTimeRange } from "./eventCardFormat";
+import { formatDistanceKm, formatEventDay, formatEventStart, formatEventTimeRange } from "./eventCardFormat";
 
 // Local-time constructors, so these hold in any timezone the suite runs in.
 const NOW = new Date(2026, 11, 10, 9, 0).getTime(); // Thu Dec 10 2026, 9:00
@@ -56,5 +56,15 @@ describe("formatDistanceKm", () => {
     expect(formatDistanceKm(null)).toBeNull();
     expect(formatDistanceKm(-1)).toBeNull();
     expect(formatDistanceKm(Number.NaN)).toBeNull();
+  });
+});
+
+describe("formatEventStart", () => {
+  it("prints the start alone", () => {
+    expect(formatEventStart(iso(2026, 11, 10, 18, 30))).toBe("6:30 PM");
+  });
+  it("is null without a start", () => {
+    expect(formatEventStart(null)).toBeNull();
+    expect(formatEventStart("not a date")).toBeNull();
   });
 });

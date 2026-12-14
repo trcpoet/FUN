@@ -884,6 +884,22 @@ is done.
   After applying: one overload, security invoker, `authenticated` execute only,
   `get_unified_feed` unchanged; over `/rest/v1` a guest gets 401/42501.
 
+- **`20261214100000_feed_saves_hardening.sql` — ⏳ NOT APPLIED** (waiting for Tahsin's explicit OK).
+  From CodeRabbit's review of #49. (1) Grants: Supabase's default privileges had left
+  `authenticated` with update, truncate, references, trigger and maintain on `feed_saves`, and the
+  `for all` write policy let a member repoint a save at any id; now select/insert/delete only, and
+  the policy is split into insert own / delete own. (2) A `before insert` trigger
+  (`feed_saves_check_visible`, security invoker) refuses a save of a post or game the inserting
+  member can't see — direct inserts included, not only the RPCs. (3) `set_feed_save(p_kind, p_id,
+  p_saved)`: the state asked for, idempotent, so "Remove from saved" can't save it again on a retry.
+  (4) `get_my_saved_feed` is dropped and made again with `duration_minutes` (a new column changes
+  the return type). The client works before and after: it falls back to `toggle_feed_save` while
+  `set_feed_save` is missing and shows a game's start alone without a duration.
+  Rehearsed on Homebrew Postgres 18 (the `fun` copy used for the two files above): set true/false
+  twice each leaves one/zero rows; an invisible post refused by direct insert and by the RPC; a
+  visible one inserts; update and truncate refused; the toggle still works; the read carries
+  `duration_minutes`; `anon` can neither call it nor read the table.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

@@ -866,9 +866,13 @@ async function legacyFeedPage(lat: number, lng: number, scope: FeedScope): Promi
       fetchFeedMediaPosts({ scope: "personal", limit: 28 }),
     ]);
     if (unified.error) return { data: { items: [], cursor: null }, error: unified.error };
+    // A failed half is a failed page, never a smaller one: it would be cached as the feed.
+    if (media.error) return { data: { items: [], cursor: null }, error: media.error };
     items = mergeGlobalNetworkChronological(unified.data, media.data);
     if (scope === "following") {
       const followed = await fetchMyFollowedIds();
+      // An unknown follow list is not an empty one: filtering by it would empty the tab.
+      if (followed.error) return { data: { items: [], cursor: null }, error: followed.error };
       items = items.filter((row) =>
         row.type === "media" ? followed.data.has(row.item.user_id) : row.item.created_by != null && followed.data.has(row.item.created_by),
       );
@@ -900,6 +904,33 @@ export async function toggleFeedSave(kind: "media" | "game", id: string): Promis
   return { saved: Boolean(data), error: null };
 }
 
+/**
+ * Make a photo or a game saved, or not — the state asked for, whatever it was before.
+ *
+ * Unlike a toggle, sending it twice is harmless: a retry after a lost response, or a remove
+ * of something another device already removed, can't flip it back. Before `set_feed_save` is
+ * deployed this falls back to the toggle, toggling again if the first one went the wrong way.
+ */
+export async function setFeedSave(
+  kind: "media" | "game",
+  id: string,
+  saved: boolean,
+): Promise<{ saved: boolean | null; error: Error | null }> {
+  if (!supabase) return { saved: null, error: new Error("Supabase not configured") };
+  const { data, error } = await supabase.rpc("set_feed_save", { p_kind: kind, p_id: id, p_saved: saved });
+  if (!error) {
+    expireFeed();
+    return { saved: Boolean(data), error: null };
+  }
+  if (!isMissingRpc(error)) {
+    expireFeed();
+    return { saved: null, error: new Error(error.message) };
+  }
+  const first = await toggleFeedSave(kind, id);
+  if (first.error || first.saved === saved) return first;
+  return toggleFeedSave(kind, id);
+}
+
 export type SavedFeedItem = {
   item_kind: "media" | "game";
   item_id: string;
@@ -914,6 +945,8 @@ export type SavedFeedItem = {
   created_by: string | null;
   author_name: string | null;
   author_avatar_url: string | null;
+  /** A game's length. Absent before the read that carries it is deployed. */
+  duration_minutes?: number | null;
 };
 
 /** Your saved photos and games, newest save first; pass the last saved_at for the next page. */

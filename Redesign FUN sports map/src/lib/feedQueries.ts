@@ -1,22 +1,17 @@
 import {
-  fetchFeedMediaPosts,
   fetchFeedPage,
-  fetchLiveNearby,
   fetchLocalNews,
   fetchMyFollowedIds,
-  fetchUnifiedFeed,
   getGamesNearby,
   getSimilarAthletes,
   getSuggestedGames,
   type FeedPage,
   type FeedScope,
-  type LiveFeedItem,
   type LocalNewsItem,
   type SuggestedGameRow,
-  type UnifiedFeedItem,
 } from "./api";
 import { cachedAsync, persistUnder } from "./requestCache";
-import type { FeedMediaPostRow, GameRow, SimilarAthleteRow } from "./supabase";
+import type { GameRow, SimilarAthleteRow } from "./supabase";
 
 /**
  * The feed's queries, named once.
@@ -30,13 +25,13 @@ import type { FeedMediaPostRow, GameRow, SimilarAthleteRow } from "./supabase";
 /** Younger than this, a cached copy is shown without asking again. */
 export const FEED_TTL_MS = 20_000;
 
-/** The radius Explore's "For you" shelf asks for, so its prefetch lands in the same entry. */
+/** The radius the feed's "For you" shelf asks for, so its prefetch lands in the same entry. */
 export const SUGGESTED_RADIUS_KM = 25;
 
 // What a cold start may paint before the network answers (see `persistUnder`).
 // Not `feed:following:` (a Set, which JSON cannot carry) or `feed:venues:` (large,
 // and re-ranked on every visit anyway).
-for (const prefix of ["feed:page:", "feed:media:", "feed:unified:", "feed:live:", "feed:suggested:", "feed:games:", "feed:news:"]) {
+for (const prefix of ["feed:page:", "feed:suggested:", "feed:games:", "feed:news:"]) {
   persistUnder(prefix);
 }
 
@@ -65,22 +60,6 @@ async function orThrow<T>(p: Promise<{ data: T; error: Error | null }>): Promise
 export type FeedQuery<T> = { key: string; fetch: () => Promise<T> };
 
 export const feedQueries = {
-  media: (userId: string | null): FeedQuery<FeedMediaPostRow[]> => ({
-    key: `feed:media:${who(userId)}`,
-    // The personal set (public + squad + own via RLS); Explore derives the public subset.
-    fetch: () => orThrow(fetchFeedMediaPosts({ limit: 28, viewerUserId: userId, scope: "personal" })),
-  }),
-
-  unified: (userId: string | null, c: Coords): FeedQuery<UnifiedFeedItem[]> => ({
-    key: `feed:unified:${who(userId)}:${at(c)}`,
-    fetch: () => orThrow(fetchUnifiedFeed({ lat: c.lat, lng: c.lng, mapRadiusKm: 120, limit: 80 })),
-  }),
-
-  live: (userId: string | null, c: Coords): FeedQuery<LiveFeedItem[]> => ({
-    key: `feed:live:${who(userId)}:${at(c)}`,
-    fetch: () => orThrow(fetchLiveNearby({ lat: c.lat, lng: c.lng, radiusKm: 25, limit: 40 })),
-  }),
-
   similar: (userId: string | null, c: Coords): FeedQuery<SimilarAthleteRow[]> => ({
     key: `feed:similar:${who(userId)}:${at(c)}`,
     fetch: async () =>

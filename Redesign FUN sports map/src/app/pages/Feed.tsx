@@ -24,7 +24,7 @@ import {
   joinGame,
   leaveGame,
   upsertMyStatus,
-  toggleFeedSave,
+  setFeedSave,
   type GlobalNetworkItem,
   type LocalNewsItem,
 } from "../../lib/api";
@@ -138,6 +138,8 @@ function globalNetworkRowKey(row: GlobalNetworkItem): string {
   if (row.type === "media") return `m:${row.item.id}`;
   return `${row.item.kind}:${row.item.id}`;
 }
+
+const NO_SAVES: Record<string, boolean> = {};
 
 function postKindLabel(row: GlobalNetworkItem): string {
   if (row.type === "media") return row.variant === "reel" ? "Reel" : "Photo";
@@ -389,29 +391,46 @@ export default function Feed() {
 
 
 
-  /** Saves tapped on this visit, over what the rows said — the bookmark answers at once. */
-  const [saves, setSaves] = useState<Record<string, boolean>>({});
-  const toggleSave = useCallback(async (kind: "media" | "game", id: string, current: boolean) => {
-    const key = `${kind}:${id}`;
-    setSaves((s) => ({ ...s, [key]: !current }));
-    const { saved, error } = await toggleFeedSave(kind, id);
-    if (error) {
-      setSaves((s) => ({ ...s, [key]: current }));
-      toast.error("Couldn't save that", { description: error.message });
-      return;
-    }
-    setSaves((s) => ({ ...s, [key]: Boolean(saved) }));
-    if (saved) toast.success("Saved", { description: "It's in Saved, in the menu.", id: "feed-save" });
-  }, []);
+  /**
+   * Saves tapped on this visit, over what the rows said — the bookmark answers at once. They are
+   * one account's: another account signing in on this screen starts with none.
+   */
+  const [saves, setSaves] = useState<{ owner: string | null; map: Record<string, boolean> }>({ owner: userId, map: {} });
+  const savesNow = saves.owner === userId ? saves.map : NO_SAVES;
+  /** One request per bookmark at a time: a second tap waits for the first to settle. */
+  const savingRef = useRef<Set<string>>(new Set());
+  const toggleSave = useCallback(
+    async (kind: "media" | "game", id: string, current: boolean) => {
+      const owner = userId;
+      const key = `${kind}:${id}`;
+      const lock = `${owner ?? ""}|${key}`;
+      if (savingRef.current.has(lock)) return;
+      savingRef.current.add(lock);
+      const put = (value: boolean) =>
+        setSaves((s) => ({ owner, map: { ...(s.owner === owner ? s.map : {}), [key]: value } }));
+      put(!current);
+      // The state asked for, not a flip: a retry after a lost reply can't undo it.
+      const { saved, error } = await setFeedSave(kind, id, !current);
+      savingRef.current.delete(lock);
+      if (error) {
+        put(current);
+        toast.error("Couldn't save that", { description: error.message });
+        return;
+      }
+      put(Boolean(saved));
+      if (saved) toast.success("Saved", { description: "It's in Saved, in the menu.", id: "feed-save" });
+    },
+    [userId],
+  );
   const saveFor = useCallback(
     (row: GlobalNetworkItem) => {
       const target = feedSaveTarget(row);
       if (!target) return undefined;
       const key = `${target.kind}:${target.id}`;
-      const saved = saves[key] ?? target.saved;
+      const saved = savesNow[key] ?? target.saved;
       return { saved, onToggle: () => void toggleSave(target.kind, target.id, saved) };
     },
-    [saves, toggleSave],
+    [savesNow, toggleSave],
   );
 
   const postCtx = {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Heart, Loader2, MessageCircle, Send, Share2 } from "lucide-react";
 import { cn } from "../ui/utils";
 import {
@@ -40,6 +40,19 @@ export function PostEngagementBar(props: {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [shared, setShared] = useState(false);
+  /** A like of ours on its way: the server's next numbers are about to change, so keep ours. */
+  const likingRef = useRef(false);
+
+  // A refreshed row (the card stays mounted, same post) brings newer numbers: take them.
+  const freshLikes = initial?.likeCount;
+  const freshComments = initial?.commentCount;
+  const freshLiked = initial?.likedByMe;
+  useEffect(() => {
+    if (freshLikes === undefined || likingRef.current) return;
+    setLikeCount(freshLikes);
+    setCommentCount(freshComments ?? 0);
+    setLiked(Boolean(freshLiked));
+  }, [freshLikes, freshComments, freshLiked]);
 
   useEffect(() => {
     if (initial) return;
@@ -58,10 +71,12 @@ export function PostEngagementBar(props: {
   const like = async () => {
     if (busyLike) return;
     setBusyLike(true);
+    likingRef.current = true;
     const next = !liked;
     setLiked(next);
     setLikeCount((c) => Math.max(0, c + (next ? 1 : -1)));
     const err = await togglePostLike(postId, next);
+    likingRef.current = false;
     setBusyLike(false);
     if (err) {
       setLiked(!next);

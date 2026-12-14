@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-14 — Saves: tighter grants, checked at the write, set not toggle (not applied yet)
+
+`20261214100000_feed_saves_hardening.sql` — **not applied**.
+
+`feed_saves` gives members only what the client uses (read, save, unsave); every save is checked
+against what the member can see, however it arrives; `set_feed_save` replaces the toggle for
+"remove", so a retry can't undo it; and the Saved read returns each game's length. See
+`MIGRATION_ORDER.md`.
+
 ## 2026-12-13 — The feed, a page at a time, with authors; saved posts
 
 `20261213100000_feed_saves.sql`, `20261213110000_get_feed_page.sql`.

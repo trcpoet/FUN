@@ -48,6 +48,15 @@ export function formatEventTimeRange(
   return `${format(start, sameHalf ? "h:mm" : "h:mm a")} – ${format(end, "h:mm a")}`;
 }
 
+/**
+ * "6:30 PM" — the start alone, for a game whose length isn't known. A range would have to guess
+ * the end, and a guessed end is wrong for every game that isn't 90 minutes.
+ */
+export function formatEventStart(startIso: string | null | undefined): string | null {
+  const start = parse(startIso);
+  return start ? format(start, "h:mm a") : null;
+}
+
 /** "350 m" or "1.2 km" — the distance half of a card's location line. */
 export function formatDistanceKm(km: number | null | undefined): string | null {
   if (km == null || !Number.isFinite(km) || km < 0) return null;

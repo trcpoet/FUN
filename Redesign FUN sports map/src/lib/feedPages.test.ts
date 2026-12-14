@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { feedPageCursor, feedPageRowToItem, type GlobalNetworkItem } from "./api";
-import { feedItemKey, mergeFeedPages } from "./feedPages";
+import { FEED_FIRST_PAGE, feedItemKey, mergeFeedPages, rereadFeed, type FeedPageReader } from "./feedPages";
 
 const note = (id: string): GlobalNetworkItem =>
   ({ type: "unified", item: { kind: "note", id, created_at: "2026-12-13T10:00:00Z" } }) as unknown as GlobalNetworkItem;
@@ -53,5 +53,99 @@ describe("feedPageRowToItem", () => {
     if (row.type !== "unified") return;
     expect(row.item.kind).toBe("game");
     expect(row.item.author_name).toBe("Bea");
+  });
+});
+
+/** A feed of `n` notes, newest first ("n{n-1}" … "n0"), served by keyset like the RPC. */
+function serverOf(ids: string[]): { read: FeedPageReader; calls: { cursor: string | null; limit: number }[] } {
+  const calls: { cursor: string | null; limit: number }[] = [];
+  const read: FeedPageReader = async (cursor, limit) => {
+    calls.push({ cursor: cursor?.beforeId ?? null, limit });
+    const start = cursor ? ids.indexOf(cursor.beforeId) + 1 : 0;
+    const slice = ids.slice(start, start + limit);
+    const last = slice[slice.length - 1];
+    return {
+      data: {
+        items: slice.map(note),
+        cursor: slice.length === limit && last ? { before: "2026-12-13T10:00:00Z", beforeId: last } : null,
+      },
+      error: null,
+    };
+  };
+  return { read, calls };
+}
+const feedOf = (n: number, prefix = "n") => Array.from({ length: n }, (_, i) => `${prefix}${n - 1 - i}`);
+const ids = (rows: GlobalNetworkItem[]) => rows.map((r) => (r.item as { id: string }).id);
+
+describe("rereadFeed", () => {
+  it("re-reads only page one when only page one was loaded", async () => {
+    const { read, calls } = serverOf(feedOf(100));
+    const out = await rereadFeed(read, 20);
+    if ("error" in out) throw out.error;
+    expect(out.first.items.length).toBe(FEED_FIRST_PAGE);
+    expect(out.more).toBeNull();
+    expect(calls).toEqual([{ cursor: null, limit: 20 }]);
+  });
+
+  it("reads back as deep as the reader had scrolled, in the largest pages", async () => {
+    const { read, calls } = serverOf(feedOf(200));
+    const out = await rereadFeed(read, 60);
+    if ("error" in out) throw out.error;
+    expect(calls.map((c) => c.limit)).toEqual([20, 50]);
+    const all = [...out.first.items, ...out.more!.items];
+    expect(all.length).toBe(70);
+    // Continuous: page one and the rest meet without a gap or a repeat.
+    expect(ids(all)).toEqual(feedOf(200).slice(0, 70));
+    expect(out.more!.cursor?.beforeId).toBe(feedOf(200)[69]);
+  });
+
+  it("keeps the place when new posts arrive on top", async () => {
+    // 60 loaded; three new posts since. Page one now starts with them, and nothing is skipped.
+    const now = [...["new2", "new1", "new0"], ...feedOf(100)];
+    const { read } = serverOf(now);
+    const out = await rereadFeed(read, 60);
+    if ("error" in out) throw out.error;
+    const all = ids([...out.first.items, ...out.more!.items]);
+    expect(all.slice(0, 3)).toEqual(["new2", "new1", "new0"]);
+    expect(all).toEqual(now.slice(0, all.length));
+    expect(all.length).toBeGreaterThanOrEqual(60);
+  });
+
+  it("drops a deleted post and still fills the loaded depth", async () => {
+    const before = feedOf(100);
+    const after = before.filter((id) => id !== before[30]);
+    const { read } = serverOf(after);
+    const out = await rereadFeed(read, 60);
+    if ("error" in out) throw out.error;
+    const all = ids([...out.first.items, ...out.more!.items]);
+    expect(all).not.toContain(before[30]);
+    expect(all.length).toBeGreaterThanOrEqual(60);
+  });
+
+  it("ends where the feed ends", async () => {
+    const { read } = serverOf(feedOf(45));
+    const out = await rereadFeed(read, 60);
+    if ("error" in out) throw out.error;
+    expect(out.first.items.length + out.more!.items.length).toBe(45);
+    expect(out.more!.cursor).toBeNull();
+  });
+
+  it("stops at the ceiling", async () => {
+    const { read, calls } = serverOf(feedOf(1000));
+    const out = await rereadFeed(read, 900, { maxRows: 120 });
+    if ("error" in out) throw out.error;
+    expect(calls.length).toBe(3); // 20 + 50 + 50
+    expect(out.more!.cursor).not.toBeNull();
+  });
+
+  it("reports a failed read instead of a partial list", async () => {
+    let n = 0;
+    const read: FeedPageReader = async (cursor, limit) => {
+      n += 1;
+      if (n === 2) return { data: { items: [], cursor: null }, error: new Error("503") };
+      return serverOf(feedOf(200)).read(cursor, limit);
+    };
+    const out = await rereadFeed(read, 60);
+    expect("error" in out && out.error.message).toBe("503");
   });
 });

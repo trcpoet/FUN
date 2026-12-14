@@ -1,72 +1,49 @@
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
-import { Bookmark, Loader2, Play } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { Bookmark, Loader2, Play, ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
 import {
   feedMediaLooksVideo,
   feedMediaPublicUrl,
   fetchMySavedFeed,
-  toggleFeedSave,
+  setFeedSave,
   type SavedFeedItem,
 } from "../../lib/api";
 import { sportEmojiFor } from "../../lib/sportDisplay";
 import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
+import { useAuth } from "../contexts/AuthContext";
 import { PageMapButton, PageMenuButton } from "../components/hud/PageHud";
-import { formatEventDay, formatEventTimeRange } from "../lib/eventCardFormat";
+import { SavedVenuesSection } from "../components/venue/SavedVenuesSection";
+import { formatEventDay, formatEventStart, formatEventTimeRange } from "../lib/eventCardFormat";
+import { SAVED_TABS, parseSavedTab, restoreSavedRow, type SavedTab } from "../lib/savedHub";
 import { sportGradientClass } from "../lib/sportArt";
 import { cn } from "../components/ui/utils";
 import { glassMessengerPage } from "../styles/glass";
 
 const PAGE = 24;
 
+const rowKey = (it: SavedFeedItem) => `${it.item_kind}:${it.item_id}`;
+
 /**
- * Saved — Snapgram's Saved grid, for FUN: the photos and games you bookmarked in the feed,
- * newest save first. A photo opens its author's profile (where their posts live); a game opens
- * on the map. The bookmark on a tile unsaves it in place.
+ * Saved — everything you kept, in one place: the photos and games you bookmarked in the feed,
+ * the courts you saved on Nearby and the venue pages, and the gear you saved in the shop. The
+ * tab is in the URL (`?tab=courts`), so Back and a shared link keep it.
  */
 export default function SavedPosts() {
-  const navigate = useNavigate();
-  const [items, setItems] = useState<SavedFeedItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async (before: string | null) => {
-    const { data, error: err } = await fetchMySavedFeed(before, PAGE);
-    if (err) {
-      setError(err.message);
-      return;
-    }
-    setError(null);
-    setItems((prev) => (before ? [...prev, ...data] : data));
-    if (data.length < PAGE) setDone(true);
-  }, []);
-
-  useEffect(() => {
-    void load(null).finally(() => setLoading(false));
-  }, [load]);
-
-  const last = items[items.length - 1]?.saved_at ?? null;
-  const loadMore = useCallback(() => {
-    if (loadingMore || done || !last) return;
-    setLoadingMore(true);
-    void load(last).finally(() => setLoadingMore(false));
-  }, [loadingMore, done, last, load]);
-  const moreRef = useLoadMoreSentinel(loadMore, !done && !loadingMore && items.length > 0, items.length);
-
-  const unsave = async (it: SavedFeedItem) => {
-    const before = items;
-    setItems((list) => list.filter((x) => !(x.item_kind === it.item_kind && x.item_id === it.item_id)));
-    const { saved, error: err } = await toggleFeedSave(it.item_kind, it.item_id);
-    if (err || saved) {
-      // Saved again (or failed): put it back where it was.
-      setItems(before);
-      if (err) toast.error("Couldn't remove that", { description: err.message });
-    }
-  };
-
-  const now = Date.now();
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+  const [params, setParams] = useSearchParams();
+  const tab = parseSavedTab(params.get("tab"));
+  const setTab = (next: SavedTab) =>
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        if (next === "posts") p.delete("tab");
+        else p.set("tab", next);
+        return p;
+      },
+      { replace: true },
+    );
 
   return (
     <div className="min-h-screen bg-[#050505] text-foreground">
@@ -82,71 +59,221 @@ export default function SavedPosts() {
             <PageMenuButton />
           </div>
         </div>
+        <div className="mx-auto w-full max-w-[972px] px-4 pb-3">
+          <div role="tablist" aria-label="Saved" className="flex gap-1 overflow-x-auto scrollbar-hide">
+            {SAVED_TABS.map((t) => (
+              <button
+                key={t.id}
+                id={`saved-tab-${t.id}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                aria-controls="saved-panel"
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "h-10 shrink-0 rounded-full px-4 font-display text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  tab === t.id ? "bg-primary text-primary-foreground" : "text-slate-300 hover:bg-white/[0.05] hover:text-white",
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </header>
 
-      <main className="relative mx-auto w-full max-w-[972px] px-4 pb-24 pt-6">
-        {loading ? (
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label="Loading saved posts">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
-              <li key={i} className="aspect-square animate-pulse rounded-[20px] bg-white/[0.05]" />
-            ))}
-          </ul>
-        ) : error && items.length === 0 ? (
-          <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
-            <p className="font-display text-base font-bold text-white">Couldn&apos;t load your saved posts</p>
-            <button
-              type="button"
-              onClick={() => {
-                setLoading(true);
-                void load(null).finally(() => setLoading(false));
-              }}
-              className="mt-4 rounded-full bg-white/[0.06] px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/[0.1]"
-            >
-              Try again
-            </button>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
-            <Bookmark className="mx-auto size-8 text-primary" aria-hidden />
-            <p className="mt-3 font-display text-lg font-bold text-white">Nothing saved yet</p>
-            <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
-              Tap the bookmark on a photo or a game in the feed and it waits for you here.
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate("/feed")}
-              className="mt-5 inline-flex min-h-11 items-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:brightness-110"
-            >
-              Open the feed
-            </button>
-          </div>
+      <main
+        id="saved-panel"
+        role="tabpanel"
+        aria-labelledby={`saved-tab-${tab}`}
+        className="relative mx-auto w-full max-w-[972px] px-4 pb-24 pt-6"
+      >
+        {tab === "posts" ? (
+          // Keyed by account: another member signing in here starts from their own list, and
+          // nothing the previous one loaded or was removing can land in it.
+          <SavedPostsGrid key={userId ?? "none"} />
+        ) : tab === "courts" ? (
+          <SavedVenuesSection currentUserId={userId} heading={null} />
         ) : (
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {items.map((it) => (
-              <li key={`${it.item_kind}:${it.item_id}`} className="relative">
-                {it.item_kind === "media" ? (
-                  <MediaTile item={it} onOpen={() => it.created_by && navigate(`/athlete/${encodeURIComponent(it.created_by)}`)} />
-                ) : (
-                  <GameTile item={it} now={now} onOpen={() => navigate(`/?focusGameId=${encodeURIComponent(it.item_id)}`)} />
-                )}
-                <button
-                  type="button"
-                  onClick={() => void unsave(it)}
-                  aria-label="Remove from saved"
-                  className="absolute right-2 top-2 grid size-10 place-items-center rounded-full bg-black/55 text-primary backdrop-blur transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-                >
-                  <Bookmark className="size-5 fill-primary" aria-hidden />
-                </button>
-              </li>
-            ))}
-          </ul>
+          <SavedGear />
         )}
-        {!loading && !done && items.length > 0 ? (
-          <div ref={moreRef} className="flex justify-center py-6" aria-hidden>
-            <Loader2 className="size-5 animate-spin text-primary/70" />
-          </div>
-        ) : null}
       </main>
+    </div>
+  );
+}
+
+/** Photos and games bookmarked in the feed, newest save first; a tap on the bookmark removes it. */
+function SavedPostsGrid() {
+  const navigate = useNavigate();
+  const [items, setItems] = useState<SavedFeedItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** A later page failed. Loading stops until "Try again" — the sentinel would ask again forever. */
+  const [moreError, setMoreError] = useState<string | null>(null);
+  /** Removals on their way, one per tile. */
+  const removingRef = useRef<Set<string>>(new Set());
+
+  const loadFirst = useCallback(async () => {
+    setLoading(true);
+    const { data, error: err } = await fetchMySavedFeed(null, PAGE);
+    setLoading(false);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    setError(null);
+    setMoreError(null);
+    setItems(data);
+    setDone(data.length < PAGE);
+  }, []);
+
+  useEffect(() => {
+    void loadFirst();
+  }, [loadFirst]);
+
+  const last = items[items.length - 1]?.saved_at ?? null;
+  const loadMore = useCallback(async () => {
+    if (loadingMore || done || moreError || !last) return;
+    setLoadingMore(true);
+    const { data, error: err } = await fetchMySavedFeed(last, PAGE);
+    setLoadingMore(false);
+    if (err) {
+      setMoreError(err.message);
+      return;
+    }
+    setItems((prev) => {
+      const seen = new Set(prev.map(rowKey));
+      return [...prev, ...data.filter((it) => !seen.has(rowKey(it)))];
+    });
+    if (data.length < PAGE) setDone(true);
+  }, [loadingMore, done, moreError, last]);
+  const moreRef = useLoadMoreSentinel(
+    () => void loadMore(),
+    !done && !loadingMore && !moreError && items.length > 0,
+    items.length,
+  );
+
+  const unsave = async (it: SavedFeedItem) => {
+    const key = rowKey(it);
+    if (removingRef.current.has(key)) return;
+    removingRef.current.add(key);
+    setItems((list) => list.filter((x) => rowKey(x) !== key));
+    // "Not saved", not a toggle: if another device already removed it, this can't save it again.
+    const { saved, error: err } = await setFeedSave(it.item_kind, it.item_id, false);
+    removingRef.current.delete(key);
+    if (err || saved) {
+      // Only this tile comes back, where it belongs in the list as it is now.
+      setItems((list) => restoreSavedRow(list, it));
+      if (err) toast.error("Couldn't remove that", { description: err.message });
+    }
+  };
+
+  const now = Date.now();
+
+  if (loading && items.length === 0) {
+    return (
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label="Loading saved posts">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <li key={i} className="aspect-square animate-pulse rounded-[20px] bg-white/[0.05]" />
+        ))}
+      </ul>
+    );
+  }
+  if (error && items.length === 0) {
+    return (
+      <div className="rounded-[24px] bg-surface-1/70 px-5 py-10 text-center">
+        <p className="font-display text-base font-bold text-white">Couldn&apos;t load your saved posts</p>
+        <button
+          type="button"
+          onClick={() => void loadFirst()}
+          className="mt-4 rounded-full bg-white/[0.06] px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/[0.1]"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
+        <Bookmark className="mx-auto size-8 text-primary" aria-hidden />
+        <p className="mt-3 font-display text-lg font-bold text-white">Nothing saved yet</p>
+        <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
+          Tap the bookmark on a photo or a game in the feed and it waits for you here.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate("/feed")}
+          className="mt-5 inline-flex min-h-11 items-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:brightness-110"
+        >
+          Open the feed
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {items.map((it) => (
+          <li key={rowKey(it)} className="relative">
+            {it.item_kind === "media" ? (
+              <MediaTile item={it} onOpen={() => it.created_by && navigate(`/athlete/${encodeURIComponent(it.created_by)}`)} />
+            ) : (
+              <GameTile item={it} now={now} onOpen={() => navigate(`/?focusGameId=${encodeURIComponent(it.item_id)}`)} />
+            )}
+            <button
+              type="button"
+              onClick={() => void unsave(it)}
+              aria-label="Remove from saved"
+              className="absolute right-2 top-2 grid size-10 place-items-center rounded-full bg-black/55 text-primary backdrop-blur transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+            >
+              <Bookmark className="size-5 fill-primary" aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {moreError ? (
+        <div className="flex justify-center py-6">
+          <button
+            type="button"
+            onClick={() => {
+              setMoreError(null);
+              void loadMore();
+            }}
+            className="rounded-full bg-white/[0.06] px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/[0.1]"
+          >
+            Couldn&apos;t load more — try again
+          </button>
+        </div>
+      ) : !done ? (
+        <div ref={moreRef} className="flex justify-center py-6" aria-hidden>
+          <Loader2 className="size-5 animate-spin text-primary/70" />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Gear is kept with the bag, in the shop — a tap from checkout — so this tab points there. */
+function SavedGear() {
+  const navigate = useNavigate();
+  return (
+    <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
+      <ShoppingBag className="mx-auto size-8 text-primary" aria-hidden />
+      <p className="mt-3 font-display text-lg font-bold text-white">Your saved gear is in the shop</p>
+      <p className="mx-auto mt-1 max-w-xs text-sm text-slate-400">
+        It stays next to your bag, so anything you saved is one tap from checkout.
+      </p>
+      <button
+        type="button"
+        onClick={() => navigate("/shop/saved")}
+        className="mt-5 inline-flex min-h-11 items-center rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:brightness-110"
+      >
+        Open saved gear
+      </button>
     </div>
   );
 }
@@ -184,7 +311,11 @@ function MediaTile({ item, onOpen }: { item: SavedFeedItem; onOpen: () => void }
 
 function GameTile({ item, now, onOpen }: { item: SavedFeedItem; now: number; onOpen: () => void }) {
   const day = formatEventDay(item.starts_at, now);
-  const time = formatEventTimeRange(item.starts_at, null);
+  // The real length when the read carries it; otherwise the start alone — never a guessed end.
+  const time =
+    item.duration_minutes != null
+      ? formatEventTimeRange(item.starts_at, item.duration_minutes)
+      : formatEventStart(item.starts_at);
   return (
     <button
       type="button"

@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchFeedPage, type FeedCursor, type FeedScope, type GlobalNetworkItem } from "../lib/api";
 import { FEED_TTL_MS, feedQueries } from "../lib/feedQueries";
-import { mergeFeedPages } from "../lib/feedPages";
+import { mergeFeedPages, rereadFeed } from "../lib/feedPages";
 import { useQuery } from "./useCachedQuery";
+
+type More = { key: string; items: GlobalNetworkItem[]; cursor: FeedCursor | null };
 
 /**
  * A feed tab that scrolls without end.
  *
  * Page one reads through the request cache (`feedQueries.page`), so a revisit — or a cold start —
  * paints the last copy on its first frame and refreshes behind it. Later pages come from the
- * scroll and live here; a refresh of page one starts the list again from the top.
+ * scroll and live here.
+ *
+ * `refresh` (after joining a game, posting, deleting) re-reads everything that was loaded and
+ * swaps it in at once (`rereadFeed`): the cards change, the reader stays where they were. Only a
+ * new key — another place, another tab — starts the list over. Every request carries the
+ * generation it started in, and one that lands after a refresh or a new key is dropped, so an
+ * old page can never be stitched onto a newer list.
  */
 export function useInfiniteFeed(
   userId: string | null,
@@ -21,16 +29,23 @@ export function useInfiniteFeed(
   const first = useQuery(query, FEED_TTL_MS);
   const key = query?.key ?? null;
 
-  const [more, setMore] = useState<{ key: string; items: GlobalNetworkItem[]; cursor: FeedCursor | null } | null>(null);
+  const [more, setMore] = useState<More | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
+  const [rereading, setRereading] = useState(false);
   const inFlight = useRef(false);
+  /** Bumped by a new key and by a refresh; a reply from an older generation is dropped. */
+  const generation = useRef(0);
 
-  // A fresh first page (a refresh, another place, another tab) starts the list over.
+  // Another place, scope or viewer: a different list, from the top.
   useEffect(() => {
+    generation.current += 1;
+    inFlight.current = false;
+    setLoadingMore(false);
+    setRereading(false);
     setMore(null);
     setMoreError(null);
-  }, [first.data, key]);
+  }, [key]);
 
   const extra = more && more.key === key ? more : null;
   const cursor = extra ? extra.cursor : first.data?.cursor ?? null;
@@ -38,12 +53,16 @@ export function useInfiniteFeed(
     () => mergeFeedPages(first.data?.items ?? [], extra?.items ?? []),
     [first.data, extra],
   );
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   const loadMore = useCallback(async () => {
     if (!key || !coords || !cursor || inFlight.current) return;
+    const gen = generation.current;
     inFlight.current = true;
     setLoadingMore(true);
     const { data, error } = await fetchFeedPage({ lat: coords.lat, lng: coords.lng, scope, cursor });
+    if (gen !== generation.current) return; // refreshed or moved on: this page belongs to an older list
     inFlight.current = false;
     setLoadingMore(false);
     if (error) {
@@ -58,12 +77,41 @@ export function useInfiniteFeed(
     }));
   }, [key, coords, cursor, scope]);
 
+  const { refetch: refetchFirst, mutate: setFirst } = first;
+  const refresh = useCallback(() => {
+    if (!key || !coords) return;
+    generation.current += 1;
+    const gen = generation.current;
+    inFlight.current = false;
+    setLoadingMore(false);
+    setMoreError(null);
+    // Only page one on screen: the ordinary refetch, which also clears a failed first read.
+    if (!extra || extra.items.length === 0) {
+      setMore(null);
+      refetchFirst();
+      return;
+    }
+    setRereading(true);
+    void rereadFeed(
+      (c, limit) => fetchFeedPage({ lat: coords.lat, lng: coords.lng, scope, cursor: c, limit }),
+      itemsRef.current.length,
+    ).then((out) => {
+      if (gen !== generation.current) return;
+      setRereading(false);
+      // A failed re-read leaves the list as it was: stale for a moment beats empty.
+      if ("error" in out) return;
+      setFirst(() => out.first);
+      setMore(out.more ? { key, items: out.more.items, cursor: out.more.cursor } : null);
+    });
+  }, [key, coords, scope, extra, refetchFirst, setFirst]);
+
   return {
     items,
     loading: first.loading,
-    refreshing: first.refreshing,
+    refreshing: first.refreshing || rereading,
     error: first.error,
-    refetch: first.refetch,
+    /** Read again, keeping the reader's place. */
+    refetch: refresh,
     hasMore: cursor != null && !moreError,
     loadingMore,
     moreError,

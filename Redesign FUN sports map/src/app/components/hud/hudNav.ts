@@ -36,7 +36,7 @@ export const HUD_PRIMARY: readonly HudItem[] = [
 /** The row of small round buttons under the tiles. */
 export const HUD_SECONDARY: readonly HudItem[] = [
   { id: "messages", label: "Messages", hint: "Game chats and DMs", gate: "chat" },
-  { id: "saved", label: "Saved", hint: "Posts and games", gate: "save" },
+  { id: "saved", label: "Saved", hint: "Posts, courts, gear", gate: "save" },
   { id: "alerts", label: "Alerts", hint: "Notifications", gate: null, membersOnly: true },
   { id: "settings", label: "Settings", hint: "Account and privacy", gate: null },
 ];
