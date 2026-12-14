@@ -21,8 +21,11 @@ import { useBindShopCart } from "./hooks/useShopCart";
 import { useBindShopSaved } from "./hooks/useShopSaved";
 import { getShopOverlays, subscribeShopOverlays } from "./lib/shop/overlayStore";
 
-const sentryDsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
-if (sentryDsn) void startErrorReporting(sentryDsn);
+void startErrorReporting({
+  sentryDsn: (import.meta.env.VITE_SENTRY_DSN || "").trim(),
+  posthogKey: (import.meta.env.VITE_POSTHOG_KEY || "").trim(),
+  posthogHost: (import.meta.env.VITE_POSTHOG_HOST || "").trim(),
+});
 
 // Stored lists from an earlier build, or too old to show, are dead weight in
 // localStorage; clear them once the first screen is up.
