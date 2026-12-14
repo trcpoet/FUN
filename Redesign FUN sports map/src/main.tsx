@@ -273,17 +273,10 @@ root.render(
                 </RequireMember>
               }
             />
-            <Route
-              path="/feed/venues"
-              element={
-                <RequireMember
-                  title="Popular venues are for players"
-                  body="This ranks courts by what players are actually doing there. Every venue is still on the map."
-                >
-                  <PopularVenues />
-                </RequireMember>
-              }
-            />
+            {/* Venues are public and games come through the guest-safe read, so Nearby needs no
+                account; saving a venue asks for one at the tap. The old path still lands here. */}
+            <Route path="/nearby" element={<PopularVenues />} />
+            <Route path="/feed/venues" element={<Navigate to="/nearby" replace />} />
             <Route
               path="/athlete/:userId"
               element={

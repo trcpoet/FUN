@@ -2,7 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { ArrowLeft, MapPin } from "lucide-react";
 import { cn } from "../ui/utils";
 import { glassMessengerPage } from "../../styles/glass";
-import { PageMenuButton } from "../hud/PageHud";
+import { PageMapButton, PageMenuButton } from "../hud/PageHud";
 
 // The rays are a WebGL canvas (ogl); load them after the page itself.
 const LightRays = lazy(() => import("../feed/LightRays"));
@@ -21,6 +21,7 @@ export function EventPageShell({
   placeLabel,
   onBack,
   backLabel,
+  backToMap = false,
   raysColor = "#96f8ff",
   toolbar,
   children,
@@ -31,6 +32,8 @@ export function EventPageShell({
   placeLabel: string | null;
   onBack: () => void;
   backLabel: string;
+  /** A top-level page (Nearby): its way back is the world, shown as the Map button. */
+  backToMap?: boolean;
   raysColor?: string;
   /** A row under the bar that stays with it (the sport filters). */
   toolbar?: ReactNode;
@@ -44,14 +47,18 @@ export function EventPageShell({
 
       <header className="sticky top-0 z-50 border-b border-white/[0.05] bg-black/45 backdrop-blur-2xl">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
-          <button
-            type="button"
-            onClick={onBack}
-            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-slate-100 transition-colors hover:bg-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-            aria-label={backLabel}
-          >
-            <ArrowLeft className="size-5" aria-hidden />
-          </button>
+          {backToMap ? (
+            <PageMapButton onClick={onBack} label={backLabel} />
+          ) : (
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex size-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-slate-100 transition-colors hover:bg-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+              aria-label={backLabel}
+            >
+              <ArrowLeft className="size-5" aria-hidden />
+            </button>
+          )}
           <div className="min-w-0 flex-1">
             <p className="truncate font-display text-base font-bold text-white" aria-hidden>
               {title}

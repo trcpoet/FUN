@@ -1220,7 +1220,7 @@ export default function App() {
     [venueFc],
   );
 
-  // From another page's menu: `/?nearby=1` opens the tracker, `/?inbox=1` the messenger.
+  // Links into the map: `/?nearby=1` opens the tracker, `/?inbox=1` the messenger (the menu uses it from pages).
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const wantsNearby = params.has("nearby");
@@ -1576,7 +1576,7 @@ export default function App() {
                   loading={venuesFetchLoading || venueFc == null}
                   onOpenVenue={openVenueFromTracker}
                   onOpenGame={handleOpenGameFromCard}
-                  onSeeAll={currentUserId ? () => navigate("/feed/venues") : undefined}
+                  onSeeAll={() => navigate("/nearby")}
                 />
               </div>
             </div>

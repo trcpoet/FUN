@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
-import { Loader2, Radio } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router";
+import { Loader2, Radio, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { useApproxLocation } from "../../hooks/useGeolocation";
 import { useGoBack } from "../../hooks/useGoBack";
@@ -8,10 +8,11 @@ import { cachedAsync, cachePeek } from "../../lib/requestCache";
 import { FEED_TTL_MS, venuesKey } from "../../lib/feedQueries";
 import { useAuth } from "../contexts/AuthContext";
 import { fetchSportsVenuesFromDb } from "../lib/sportsVenues";
-import { rankHotPickVenues, pickActiveVenues, type HotPickVenue } from "../lib/hotPicks";
+import { rankHotPickVenues, pickActiveVenues, splitGamesByLiveness, type HotPickVenue } from "../lib/hotPicks";
 import { partitionGamesByVenue } from "../lib/venueActivity";
 import { VENUE_GAME_LIST_RADIUS_METERS } from "../map/mapConfig";
-import { fetchMySavedVenues, getGamesNearby, toggleSavedVenue } from "../../lib/api";
+import { fetchGamesNearPoint, fetchMySavedVenues, toggleSavedVenue } from "../../lib/api";
+import type { GameRow } from "../../lib/supabase";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
 import { primaryVenueSportSuffix } from "../lib/venueSportIcon";
 import { SPORTS_CATALOG } from "../../lib/sportsCatalog";
@@ -21,6 +22,14 @@ import { VenuePosterCard, VenuePosterSkeleton } from "../components/cards/VenueP
 import { TogglePill } from "../components/cards/Pill";
 import { venuePagePath } from "../../lib/venuePath";
 import { prefetchChunk } from "../../lib/staleChunk";
+import { GameEventCard } from "../components/cards/GameEventCard";
+import { SignInGate } from "../components/SignInGate";
+import { cn } from "../components/ui/utils";
+import { venueMatchesQuery } from "../lib/venueSearch";
+import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
+
+/** What one read of the page holds: the venues (games attached) and every game around. */
+type NearbyPayload = { venues: HotPickVenue[]; games: GameRow[] };
 
 /**
  * The page opens on every venue within 25 km — all of them, since the read stopped
@@ -84,27 +93,31 @@ function groupVenuesBySport(venues: HotPickVenue[]): VenueGroup[] {
  * worth the trip, which is the actual job of this page; the rest is a tap away.
  */
 const GROUP_PREVIEW_COUNT = 6;
-/** With one sport picked, the grid grows a page at a time. */
+/** With one sport picked, or a search typed, the grid grows a page at a time as you scroll. */
 const FILTERED_PAGE = 12;
 
 /**
- * Popular Venues, laid out like the DevEvent reference's event listing: a light-ray
- * hero, a sport filter, then poster cards — "Happening now" first, then the nearest of
- * each sport. A card opens the venue's place panel on the map.
+ * Nearby — the page behind the map's Nearby tracker ("See all"), and what Popular Venues
+ * became. Open to guests: venues are public, and games come through the guest-safe read
+ * (what, where, when, how many — never who). Venues: "Happening now", then the nearest of
+ * each sport; Games: live now, then coming up. A venue card opens the venue's own page.
  */
 export default function PopularVenues() {
   const navigate = useNavigate();
   const { coords, unavailable } = useApproxLocation();
   const { user } = useAuth();
   const userId = user?.id ?? null;
-  const goBack = useGoBack("/feed");
+  const goBack = useGoBack("/");
   const [radiusKm, setRadiusKm] = useState(START_RADIUS_KM);
   /** Where the current list was centred: a ring only extends a list around the same point. */
   const centerKey = coords ? `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}` : null;
   // The first ring's ranking from last time, if there is one: a revisit opens on the
   // grid while it refreshes, rather than on placeholders.
   const [venues, setVenues] = useState<HotPickVenue[]>(
-    () => (coords && cachePeek<HotPickVenue[]>(venuesKey(userId, coords, START_RADIUS_KM))) || [],
+    () => (coords && cachePeek<NearbyPayload>(venuesKey(userId, coords, START_RADIUS_KM))?.venues) || [],
+  );
+  const [games, setGames] = useState<GameRow[]>(
+    () => (coords && cachePeek<NearbyPayload>(venuesKey(userId, coords, START_RADIUS_KM))?.games) || [],
   );
   const [loading, setLoading] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
@@ -134,6 +147,28 @@ export default function PopularVenues() {
   const [filteredShown, setFilteredShown] = useState(FILTERED_PAGE);
   /** Venues the member has saved; null until known, so a bookmark never flickers. */
   const [savedIds, setSavedIds] = useState<Set<string> | null>(null);
+  /** A guest reached for the bookmark: ask for an account, then come back here. */
+  const [saveGate, setSaveGate] = useState(false);
+
+  /** Venues or games, in the URL so Back and a shared link keep it. */
+  const [params, setParams] = useSearchParams();
+  const view: "venues" | "games" = params.get("view") === "games" ? "games" : "venues";
+  const setView = (next: "venues" | "games") =>
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        if (next === "games") p.set("view", "games");
+        else p.delete("view");
+        return p;
+      },
+      { replace: true },
+    );
+  const [query, setQuery] = useState("");
+  const searching = query.trim().length > 0;
+  const matched = useMemo(
+    () => (searching ? venues.filter((v) => venueMatchesQuery(v, query)) : venues),
+    [venues, query, searching],
+  );
 
   const groups = useMemo(() => groupVenuesBySport(venues), [venues]);
   const active = useMemo(() => pickActiveVenues(venues, now), [venues, now]);
@@ -190,7 +225,8 @@ export default function PopularVenues() {
           radiusKm,
           minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
         }),
-        getGamesNearby(coords.lat, coords.lng, radiusKm).catch(() => ({ data: null, error: null })),
+        // The guest-safe pair (`pickReadRpc`): a guest reads the wrapper that names no host.
+        fetchGamesNearPoint(coords.lat, coords.lng, radiusKm).catch(() => ({ data: [] as GameRow[], error: null })),
       ]);
       // "empty" and "uncached" are answers (nothing imported here yet); "unavailable" is not.
       if (outcome.status === "unavailable") throw new Error(outcome.error);
@@ -212,10 +248,15 @@ export default function PopularVenues() {
         VENUE_GAME_LIST_RADIUS_METERS,
         Date.now(),
       );
-      return merged.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v));
+      const payload: NearbyPayload = {
+        venues: merged.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v)),
+        games: gamesResult?.data ?? [],
+      };
+      return payload;
     })
-      .then((withGames) => {
+      .then(({ venues: withGames, games: around }) => {
         if (cancelled) return;
+        setGames(around);
         listRef.current = { centerKey, radiusKm, venues: withGames };
         // The end is an empty ring — never "the count stopped growing", which the old
         // 1,000-row cap made happen in every dense area — or the furthest ring there is.
@@ -300,12 +341,24 @@ export default function PopularVenues() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const savedFor = (id: string): boolean | null => (savedIds ? savedIds.has(id) : null);
+  // A guest has nothing saved, and that is known: the bookmark shows, and asks for an account.
+  const savedFor = (id: string): boolean | null => (!userId ? false : savedIds ? savedIds.has(id) : null);
   const selectedGroup = filter === "all" ? null : groups.find((g) => g.key === filter) ?? null;
-  const onToggleSave = userId ? toggleSave : undefined;
+  const askToSave = useCallback(() => setSaveGate(true), []);
+  const onToggleSave = userId ? toggleSave : askToSave;
 
-  const toolbar =
-    groups.length > 1 ? (
+  // One sport, or a search: a flat grid that grows as you scroll (DevEvent's and Snapgram's
+  // Explore). "All" keeps its per-sport previews, which a tap expands.
+  const paged = searching ? matched : selectedGroup?.venues ?? null;
+  const hasMore = paged != null && paged.length > filteredShown;
+  const moreRef = useLoadMoreSentinel(() => setFilteredShown((n) => n + FILTERED_PAGE), hasMore, filteredShown);
+  useEffect(() => setFilteredShown(FILTERED_PAGE), [query]);
+
+  const { live: liveGames, upcoming: upcomingGames } = useMemo(() => splitGamesByLiveness(games), [games, coarseNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openGame = useCallback((id: string) => navigate(`/?focusGameId=${encodeURIComponent(id)}`), [navigate]);
+
+  const sportPills =
+    view === "venues" && !searching && groups.length > 1 ? (
       <div
         role="group"
         aria-label="Filter by sport"
@@ -322,23 +375,82 @@ export default function PopularVenues() {
           </TogglePill>
         ))}
       </div>
-    ) : undefined;
+    ) : null;
+
+  const toolbar = (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 sm:gap-3">
+        <label className="relative flex min-w-0 flex-1 items-center">
+          <span className="sr-only">Search venues or sports</span>
+          <Search className="pointer-events-none absolute left-3.5 size-4 text-slate-400" aria-hidden />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (view !== "venues") setView("venues");
+            }}
+            placeholder="Search venues or sports"
+            className="h-11 w-full appearance-none rounded-full border border-white/10 bg-white/[0.04] pl-10 pr-10 text-base text-white placeholder:text-slate-500 focus:border-primary/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:text-sm [&::-webkit-search-cancel-button]:appearance-none"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="absolute right-1.5 grid size-8 place-items-center rounded-full text-slate-400 hover:text-white"
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          ) : null}
+        </label>
+        <div role="tablist" aria-label="Show" className="grid w-40 shrink-0 grid-cols-2 rounded-full bg-white/[0.05] p-1 sm:w-56">
+          {(["venues", "games"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="tab"
+              aria-selected={view === v}
+              onClick={() => setView(v)}
+              className={cn(
+                "h-9 rounded-full font-display text-xs font-bold transition-colors sm:text-sm",
+                view === v ? "bg-primary text-primary-foreground" : "text-slate-300 hover:text-white",
+              )}
+            >
+              {v === "venues" ? "Venues" : `Games${games.length ? ` ${games.length}` : ""}`}
+            </button>
+          ))}
+        </div>
+      </div>
+      {sportPills}
+    </div>
+  );
 
   return (
     <EventPageShell
-      title="Popular Venues"
+      title="Nearby"
       subtitle={
         <>
-          Courts, fields and pools near {placeLabel ?? "you"} — what&apos;s on now first, then the nearest
+          Courts, fields and games near {placeLabel ?? "you"} — what&apos;s on now first, then the nearest
           of each sport.
         </>
       }
       placeLabel={placeLabel}
       onBack={goBack}
-      backLabel="Back to Explore"
+      backLabel="Back to the map"
+      backToMap
       toolbar={toolbar}
     >
-      {unavailable ? (
+      <SignInGate action={saveGate ? "save" : null} returnTo="/nearby" onClose={() => setSaveGate(false)} />
+      {view === "games" && !unavailable ? (
+        <GamesView
+          live={liveGames}
+          upcoming={upcomingGames}
+          nowMs={now}
+          loading={games.length === 0 && (loading || !loadedOnce)}
+          onOpen={openGame}
+        />
+      ) : unavailable ? (
         <div className="rounded-xl bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">
           Turn on location to find venues near you.
         </div>
@@ -367,6 +479,36 @@ export default function PopularVenues() {
         </div>
       ) : (
         <div className="space-y-16">
+          {searching ? (
+            <EventGridSection
+              id="venues-search-heading"
+              title={matched.length ? "Results" : "No matches"}
+              icon={<Search className="size-5 text-primary" />}
+              count={matched.length}
+            >
+              {matched.length === 0 ? (
+                <p className="text-sm text-slate-400">
+                  Nothing named or sorted under &ldquo;{query.trim()}&rdquo; within {radiusKm} km. Try a sport, or look further.
+                </p>
+              ) : (
+                <ul className={EVENT_GRID}>
+                  {matched.slice(0, filteredShown).map((v) => (
+                    <li key={v.id}>
+                      <VenuePosterCard
+                        venue={v}
+                        nowMs={coarseNow}
+                        onOpen={openVenue}
+                        saved={savedFor(v.id)}
+                        onToggleSave={onToggleSave}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </EventGridSection>
+          ) : null}
+          {!searching ? (
+          <>
           {/*
             "Happening now" is a promotion, not a move: these venues still appear under their
             sport below. When nothing is on it isn't rendered and the page is a place directory.
@@ -415,12 +557,7 @@ export default function PopularVenues() {
                   </li>
                 ))}
               </ul>
-              {selectedGroup.venues.length > filteredShown ? (
-                <ShowMore
-                  label={`Show ${Math.min(FILTERED_PAGE, selectedGroup.venues.length - filteredShown)} more`}
-                  onClick={() => setFilteredShown((n) => n + FILTERED_PAGE)}
-                />
-              ) : null}
+              {/* The next page loads as this comes into view. */}
             </EventGridSection>
           ) : (
             groups.map((g) => {
@@ -463,6 +600,14 @@ export default function PopularVenues() {
               );
             })
           )}
+          </>
+          ) : null}
+
+          {hasMore ? (
+            <div ref={moreRef} className="flex justify-center py-2" aria-hidden>
+              <Loader2 className="size-5 animate-spin text-primary/70" />
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-center py-4">
             {loading ? (
@@ -481,6 +626,62 @@ export default function PopularVenues() {
         </div>
       )}
     </EventPageShell>
+  );
+}
+
+/** Games around you, live first — the same cards Games near you uses, for guests too. */
+function GamesView({
+  live,
+  upcoming,
+  nowMs,
+  loading,
+  onOpen,
+}: {
+  live: GameRow[];
+  upcoming: GameRow[];
+  nowMs: number;
+  loading: boolean;
+  onOpen: (id: string) => void;
+}) {
+  if (loading) {
+    return (
+      <div className={EVENT_GRID} role="status" aria-label="Loading games">
+        {[0, 1, 2].map((i) => (
+          <VenuePosterSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  if (live.length === 0 && upcoming.length === 0) {
+    return (
+      <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
+        <p className="text-sm font-bold text-slate-200">No games around here yet</p>
+        <p className="mt-1 text-sm text-slate-400">Host one from the map and the players nearby will see it.</p>
+      </div>
+    );
+  }
+  const grid = (list: GameRow[]) => (
+    <ul className={EVENT_GRID}>
+      {list.map((g) => (
+        <li key={g.id}>
+          <GameEventCard game={g} nowMs={nowMs} onOpen={() => onOpen(g.id)} />
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="space-y-16">
+      {live.length > 0 ? (
+        <EventGridSection id="games-live-heading" title="Live now" icon={<Radio className="size-5 text-alert" />} count={live.length}>
+          {grid(live)}
+        </EventGridSection>
+      ) : null}
+      {upcoming.length > 0 ? (
+        <EventGridSection id="games-upcoming-heading" title="Coming up" count={upcoming.length}>
+          {grid(upcoming)}
+        </EventGridSection>
+      ) : null}
+    </div>
   );
 }
 

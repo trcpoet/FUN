@@ -676,7 +676,7 @@ export default function Feed() {
 
                 <button
                   type="button"
-                  onClick={() => navigate("/feed/venues")}
+                  onClick={() => navigate("/nearby")}
                   className="group relative h-48 overflow-hidden rounded-[32px] border border-white/[0.08] bg-card p-6 text-left transition-all hover:border-blue-500/40 hover:shadow-[0_20px_40px_-15px_rgba(37,99,235,0.18)]"
                 >
                   <div className="absolute top-0 right-0 p-4 opacity-10 transition-opacity group-hover:opacity-30">

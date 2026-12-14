@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HUD_PRIMARY,
   MAP_INBOX_PATH,
-  MAP_NEARBY_PATH,
+  NEARBY_PAGE_PATH,
   badgeText,
   hudItemsFor,
   resolveHudAction,
@@ -48,7 +48,7 @@ describe("resolveHudAction", () => {
     expect(resolveHudAction("messages", { isGuest: false, surface: "map" })).toEqual({ kind: "openMessages" });
     expect(resolveHudAction("nearby", { isGuest: false, surface: "page" })).toEqual({
       kind: "navigate",
-      to: MAP_NEARBY_PATH,
+      to: NEARBY_PAGE_PATH,
     });
     expect(resolveHudAction("messages", { isGuest: false, surface: "page" })).toEqual({
       kind: "navigate",
