@@ -1,5 +1,14 @@
 # Schema changelog
 
+## 2026-12-14 — A follow counts once it is accepted (not applied yet)
+
+`20261214090000_follows_accepted_only.sql` — **not applied**.
+
+A request to follow a private player no longer opens their friends-only notes and games, their
+close-friends location or their DMs before they accept; and a follow can be made only through
+`request_follow`, so approval can't be skipped by writing the row directly. See
+`MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Every venue within the radius, not the nearest 1,000
 
 `20261211120000_venues_near_uncapped.sql`.

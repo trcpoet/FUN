@@ -851,6 +851,28 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
+- **`20261214090000_follows_accepted_only.sql` — ⏳ NOT APPLIED** (waiting for Tahsin's explicit OK).
+  Every "are these two connected?" check except `is_squad` read `user_follows` without `status`,
+  so a follow request nobody had approved already opened friends-only map notes (the read policy
+  and `map_note_visible_to`), friends-only games — seen and joinable (`is_eligible_to_join_game`,
+  used by the games read policy) — a close-friends player's live location (`get_profiles_nearby`)
+  and DMs (`can_dm`). And approval could be skipped: the insert policy checked only
+  `follower_id` and `status` defaults to `'accepted'`, so a member could insert an accepted follow
+  of a private player directly (the app's own legacy import did, at every sign-in — removed in the
+  same PR). Now: all five require `status = 'accepted'`; insert/update/truncate/references/
+  trigger/maintain are revoked from `anon` and `authenticated` and the insert policy dropped, so a
+  follow is made only by `request_follow` (security definer); unfollowing your own stays direct.
+  `request_follow` returns the stored relationship, so asking again after approval reads
+  "accepted". The note policy is changed with `alter policy`, so reads never lack a policy.
+  Order: ship the client first or with it; either way round is safe (an old client's direct
+  import fails quietly, and the new client only reads).
+  Rehearsed on Homebrew Postgres 18 (the `fun` copy): before, with only a pending request, Alex
+  read Dee's friends-only note and game, could join it and DM her; after, none of those until Dee
+  accepts, then all of them; an accepted follow (Bea) unchanged; a direct insert, a self-accepting
+  update and a truncate refused; unfollow works; a public follow is accepted at once; a repeat
+  request after approval returns "accepted". `get_profiles_nearby` needs PostGIS, which the local
+  copy lacks: checked by its body (created with `check_function_bodies = off`), not by a run.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

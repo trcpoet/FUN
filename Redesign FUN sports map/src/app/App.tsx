@@ -72,7 +72,7 @@ import { readLocationVisibility, writeLocationVisibility, type LocationVisibilit
 import { readFollowedIds, writeFollowedIds } from "../lib/localFollows";
 import { profileAuthPath, returnToForGame, returnToForNote, returnToForVenue } from "../lib/guestAccess";
 import { forgetMapVenue, takeMapVenue, venueMapActionFrom, type VenueMapAction } from "../lib/venuePath";
-import { updateMyPresence, migrateLocalFollowsToDb } from "../lib/api";
+import { updateMyPresence, fetchMyFollowedIds } from "../lib/api";
 import { StarRating } from "./components/ui/StarRating";
 import { NoteThreadDialog } from "./components/feed/NoteThreadDialog";
 import {
@@ -709,16 +709,19 @@ export default function App() {
     void updateMyPresence({ lat: userCoords.lat, lng: userCoords.lng, mode: locationVisibility });
   }, [userCoords, currentUserId, locationVisibility]);
 
-  // Load DB-backed follows and one-time migrate any legacy localStorage follows.
+  // Who you follow, from the database, into the local copy that chat trust and the people
+  // carousel read. The database is the only source: this used to push the local copy back up at
+  // every sign-in (a one-time import of the pre-June local follows that never stopped running),
+  // which undid unfollows made on another device and turned requests to private players into
+  // accepted follows. Accepted follows only; a failed read keeps the copy as it was.
   useEffect(() => {
     if (!currentUserId) return;
     let cancelled = false;
-    void (async () => {
-      const merged = await migrateLocalFollowsToDb(readFollowedIds());
-      if (cancelled) return;
-      setFollowedIds(merged);
-      writeFollowedIds(merged);
-    })();
+    void fetchMyFollowedIds().then(({ data, error }) => {
+      if (cancelled || error) return;
+      setFollowedIds(data);
+      writeFollowedIds(data);
+    });
     return () => {
       cancelled = true;
     };

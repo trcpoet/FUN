@@ -15,6 +15,7 @@ import {
 import { cn } from "../ui/utils";
 import { readFollowedIds, writeFollowedIds } from "../../../lib/localFollows";
 import { followUser, unfollowUser } from "../../../lib/api";
+import { toast } from "sonner";
 
 function requestGeo(): Promise<{ lat: number; lng: number } | null> {
   return new Promise((resolve) => {
@@ -73,16 +74,43 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
     void load();
   }, [expanded, load]);
 
-  const toggleFollow = (id: string) => {
-    const willFollow = !followed.has(id);
+  /** Requests sent to private players on this visit: theirs to accept, so not "Following" yet. */
+  const [requested, setRequested] = useState<Set<string>>(() => new Set());
+  const setFollowedAndCache = (update: (prev: Set<string>) => Set<string>) =>
     setFollowed((prev) => {
-      const next = new Set(prev);
-      if (willFollow) next.add(id);
-      else next.delete(id);
+      const next = update(prev);
       writeFollowedIds(next);
       return next;
     });
-    void (willFollow ? followUser(id) : unfollowUser(id));
+
+  const toggleFollow = async (id: string) => {
+    if (requested.has(id)) return;
+    const willFollow = !followed.has(id);
+    setFollowedAndCache((prev) => {
+      const next = new Set(prev);
+      if (willFollow) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    if (!willFollow) {
+      const { error } = await unfollowUser(id);
+      if (error) {
+        setFollowedAndCache((prev) => new Set(prev).add(id));
+        toast.error("Couldn't unfollow", { description: error.message });
+      }
+      return;
+    }
+    const { status, error } = await followUser(id);
+    if (error || status === "pending") {
+      // A private player decides: until they do, it is a request, not a follow.
+      setFollowedAndCache((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      if (status === "pending") setRequested((prev) => new Set(prev).add(id));
+      if (error) toast.error("Couldn't follow", { description: error.message });
+    }
   };
 
   return (
@@ -113,6 +141,7 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
                     const name = p.display_name?.trim() || "Player";
                     const initial = name[0]?.toUpperCase() ?? "?";
                     const isFollowing = followed.has(p.profile_id);
+                    const isRequested = requested.has(p.profile_id);
                     const dist =
                       p.distance_km != null && !Number.isNaN(p.distance_km)
                         ? `${p.distance_km < 1 ? (p.distance_km * 1000).toFixed(0) + " m" : p.distance_km.toFixed(1) + " km"}`
@@ -169,13 +198,14 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
                             size="sm"
                             className={cn(
                               "mt-2 h-7 w-full text-[11px] sm:h-8 sm:text-xs",
-                              isFollowing
+                              isFollowing || isRequested
                                 ? "border-white/15 bg-white/[0.06] text-slate-300 hover:bg-white/[0.08]"
                                 : "bg-emerald-600 text-white hover:bg-emerald-700",
                             )}
-                            onClick={() => toggleFollow(p.profile_id)}
+                            disabled={isRequested}
+                            onClick={() => void toggleFollow(p.profile_id)}
                           >
-                            {isFollowing ? "Following" : "Follow"}
+                            {isFollowing ? "Following" : isRequested ? "Requested" : "Follow"}
                           </Button>
                         </div>
                       </CarouselItem>
