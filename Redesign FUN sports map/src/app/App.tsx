@@ -446,6 +446,11 @@ export default function App() {
    * again and opens it.
    */
   const focusLookupRef = useRef<string | null>(null);
+  /**
+   * The game a link opened. Shown even when the map's preferences — filters, a sport search, Live —
+   * would hide it, so the card the person asked for actually opens; never past who may see it.
+   */
+  const [pinnedGameId, setPinnedGameId] = useState<string | null>(null);
   /** Each focus link is its own attempt: a give-up timer belongs to the attempt that set it. */
   const focusAttemptRef = useRef(0);
   const focusGiveUpTimerRef = useRef<number | undefined>(undefined);
@@ -456,6 +461,7 @@ export default function App() {
     const params = new URLSearchParams(location.search);
     const gid = params.get("focusGameId");
     if (!gid) return;
+    setPinnedGameId(gid);
     const game = games.find((g) => g.id === gid);
     if (!game) {
       // Not loaded *yet* is not the same as off the map: on a cold start the list
@@ -1219,11 +1225,19 @@ export default function App() {
   // re-derived on the 60s tick, and this array is a dependency of MapboxMap's
   // marker effects — so without this, a minute passing rebuilt every DOM marker
   // and its React root to redraw exactly what was already on screen.
+  const pinnedGame = useMemo(() => {
+    if (!pinnedGameId) return null;
+    const g = games.find((x) => x.id === pinnedGameId);
+    if (!g || !gameVisibleToViewer(g, currentUserId, followedIds)) return null;
+    return filterGamesVisibleOnMap([g], Date.now()).length > 0 ? g : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedGameId, games, currentUserId, followedIds, mapMinuteEpoch]);
+
   const mapGames = useStableItems(
-    useMemo(
-      () => (liveNowOpen ? liveStripGames : displayGames),
-      [liveNowOpen, liveStripGames, displayGames]
-    )
+    useMemo(() => {
+      const base = liveNowOpen ? liveStripGames : displayGames;
+      return pinnedGame && !base.some((g) => g.id === pinnedGame.id) ? [...base, pinnedGame] : base;
+    }, [liveNowOpen, liveStripGames, displayGames, pinnedGame])
   );
 
   // ---- The game HUD: the Orb's menu, the Nearby tracker, the player badge ----
