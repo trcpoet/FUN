@@ -10,7 +10,7 @@
 -- Extension-owned objects (PostGIS, pg_trgm) are intentionally excluded — the
 -- `create extension` statements below bring them back.
 --
--- Generated: 2026-12-11T06:34:15.879Z
+-- Generated: 2026-12-14T05:49:46.151Z
 
 set search_path = public;
 -- As pg_dump does: function bodies may name tables, views or functions defined further
@@ -133,6 +133,13 @@ create table if not exists public.feed_media_posts (
   storage_path text not null,
   created_at timestamp with time zone default now() not null,
   visibility text default 'public'::text not null
+);
+
+create table if not exists public.feed_saves (
+  user_id uuid not null,
+  item_kind text not null,
+  item_id text not null,
+  created_at timestamp with time zone default now() not null
 );
 
 create table if not exists public.game_chat_invites (
@@ -670,6 +677,8 @@ alter table public.feed_media_post_likes add constraint feed_media_post_likes_pk
 
 alter table public.feed_media_posts add constraint feed_media_posts_pkey PRIMARY KEY (id);
 
+alter table public.feed_saves add constraint feed_saves_pkey PRIMARY KEY (user_id, item_kind, item_id);
+
 alter table public.game_chat_invites add constraint game_chat_invites_pkey PRIMARY KEY (id);
 
 alter table public.game_comment_likes add constraint game_comment_likes_pkey PRIMARY KEY (comment_id, user_id);
@@ -822,6 +831,10 @@ alter table public.dm_messages add constraint dm_messages_body_len CHECK (((char
 
 alter table public.feed_media_posts add constraint feed_media_posts_visibility_check CHECK ((visibility = ANY (ARRAY['public'::text, 'squad'::text, 'private'::text])));
 
+alter table public.feed_saves add constraint feed_saves_item_id_check CHECK ((btrim(item_id) <> ''::text));
+
+alter table public.feed_saves add constraint feed_saves_item_kind_check CHECK ((item_kind = ANY (ARRAY['media'::text, 'game'::text])));
+
 alter table public.game_chat_invites add constraint game_chat_invites_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'revoked'::text])));
 
 alter table public.game_messages add constraint game_messages_body_len CHECK (((char_length(TRIM(BOTH FROM body)) > 0) AND (char_length(body) <= 2000)));
@@ -961,6 +974,8 @@ alter table public.feed_media_post_likes add constraint feed_media_post_likes_po
 alter table public.feed_media_post_likes add constraint feed_media_post_likes_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.feed_media_posts add constraint feed_media_posts_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+alter table public.feed_saves add constraint feed_saves_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 
 alter table public.game_chat_invites add constraint game_chat_invites_game_id_fkey FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE;
 
@@ -1153,6 +1168,8 @@ CREATE INDEX IF NOT EXISTS feed_media_post_likes_user_id_idx ON public.feed_medi
 CREATE INDEX IF NOT EXISTS feed_media_posts_created_idx ON public.feed_media_posts USING btree (created_at DESC);
 
 CREATE INDEX IF NOT EXISTS feed_media_posts_user_id_idx ON public.feed_media_posts USING btree (user_id);
+
+CREATE INDEX IF NOT EXISTS feed_saves_user_recent_idx ON public.feed_saves USING btree (user_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS game_chat_invites_game_idx ON public.game_chat_invites USING btree (game_id);
 
@@ -2604,6 +2621,178 @@ AS $function$
   where e.athlete_id = p_athlete;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.get_feed_page(p_lat double precision, p_lng double precision, p_scope text DEFAULT 'for_you'::text, p_before timestamp with time zone DEFAULT NULL::timestamp with time zone, p_before_id text DEFAULT NULL::text, p_limit integer DEFAULT 20)
+ RETURNS TABLE(kind text, id text, created_at timestamp with time zone, lat double precision, lng double precision, title text, body text, sport text, visibility text, comment_count integer, created_by uuid, like_count integer, liked_by_me boolean, game jsonb, storage_path text, author_name text, author_avatar_url text, saved_by_me boolean, expires_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public', 'extensions'
+AS $function$
+  with cfg as (
+    select
+      coalesce(p_lat, 0.0) as qlat,
+      coalesce(p_lng, 0.0) as qlng,
+      case when p_scope = 'notes' then 25.0 else 120.0 end as rkm,
+      greatest(1, least(50, coalesce(p_limit, 20))) as lim,
+      case when p_scope in ('following', 'notes') then p_scope else 'for_you' end as scope,
+      (select auth.uid()) as me
+  ),
+  viewer as (
+    select p.gender from public.profiles p where p.id = (select me from cfg)
+  ),
+  followed as (
+    select f.followed_id
+      from public.user_follows f
+     where f.follower_id = (select me from cfg)
+       and f.status = 'accepted'
+  ),
+  notes as (
+    select 'note'::text as kind, n.id::text as id, n.created_at, n.lat, n.lng,
+           null::text as title, n.body, null::text as sport, n.visibility::text as visibility,
+           n.created_by, null::text as storage_path, n.expires_at
+      from public.map_notes n
+     where n.expires_at > now()
+       and public.haversine_km((select qlat from cfg), (select qlng from cfg), n.lat, n.lng) <= (select rkm from cfg)
+       and ((select scope from cfg) <> 'following' or n.created_by in (select followed_id from followed))
+       and (p_before is null or (n.created_at, n.id::text) < (p_before, coalesce(p_before_id, '')))
+     order by n.created_at desc, n.id::text desc
+     limit (select lim from cfg)
+  ),
+  games as (
+    select 'game'::text as kind, g.id::text as id, g.created_at, g.lat, g.lng,
+           g.title, g.description as body, g.sport, g.visibility::text as visibility,
+           g.created_by, null::text as storage_path, null::timestamptz as expires_at
+      from public.games g
+      left join public.profiles host on host.id = g.created_by
+     where (select scope from cfg) <> 'notes'
+       and public.haversine_km((select qlat from cfg), (select qlng from cfg), g.lat, g.lng) <= (select rkm from cfg)
+       and coalesce(g.status::text, '') not in ('completed', 'cancelled')
+       and (g.ends_at is null or g.ends_at > now())
+       and (g.ends_at is not null or g.created_at > now() - interval '3 days')
+       and public.can_view_game_for_gender((select gender from viewer), host.gender, g.requirements->>'matchType')
+       and ((select scope from cfg) <> 'following' or g.created_by in (select followed_id from followed))
+       and (p_before is null or (g.created_at, g.id::text) < (p_before, coalesce(p_before_id, '')))
+     order by g.created_at desc, g.id::text desc
+     limit (select lim from cfg)
+  ),
+  statuses as (
+    select 'status'::text as kind, s.id::text as id, s.created_at,
+           null::double precision as lat, null::double precision as lng,
+           null::text as title, s.body, null::text as sport, 'public'::text as visibility,
+           s.user_id as created_by, null::text as storage_path, null::timestamptz as expires_at
+      from public.user_statuses s
+     where (select scope from cfg) <> 'notes'
+       and s.expires_at > now()
+       and ((select scope from cfg) <> 'following' or s.user_id in (select followed_id from followed))
+       and (p_before is null or (s.created_at, s.id::text) < (p_before, coalesce(p_before_id, '')))
+     order by s.created_at desc, s.id::text desc
+     limit (select lim from cfg)
+  ),
+  media as (
+    select 'media'::text as kind, m.id::text as id, m.created_at,
+           null::double precision as lat, null::double precision as lng,
+           null::text as title, m.body, null::text as sport, m.visibility,
+           m.user_id as created_by, m.storage_path, null::timestamptz as expires_at
+      from public.feed_media_posts m
+     where (select scope from cfg) <> 'notes'
+       and ((select scope from cfg) <> 'following' or m.user_id in (select followed_id from followed))
+       and (p_before is null or (m.created_at, m.id::text) < (p_before, coalesce(p_before_id, '')))
+     order by m.created_at desc, m.id::text desc
+     limit (select lim from cfg)
+  ),
+  page as (
+    select u.*
+      from (
+        select * from notes
+        union all select * from games
+        union all select * from statuses
+        union all select * from media
+      ) u
+     order by u.created_at desc, u.id desc
+     limit (select lim from cfg)
+  )
+  select
+    p.kind,
+    p.id,
+    p.created_at,
+    p.lat,
+    p.lng,
+    p.title,
+    p.body,
+    p.sport,
+    p.visibility,
+    coalesce(e.comment_count, 0) as comment_count,
+    p.created_by,
+    coalesce(e.like_count, 0) as like_count,
+    coalesce(e.liked_by_me, false) as liked_by_me,
+    gm.game,
+    p.storage_path,
+    au.display_name as author_name,
+    au.avatar_url as author_avatar_url,
+    exists (
+      select 1 from public.feed_saves fs
+       where fs.user_id = (select me from cfg)
+         and fs.item_kind = p.kind
+         and fs.item_id = p.id
+    ) as saved_by_me,
+    p.expires_at
+  from page p
+  left join public.profiles au on au.id = p.created_by
+  left join lateral (
+    select
+      case p.kind
+        when 'note'   then (select count(*)::int from public.map_note_comments c where c.note_id = p.id::uuid)
+        when 'game'   then (select count(*)::int from public.game_comments c where c.game_id = p.id::uuid)
+        when 'status' then (select count(*)::int from public.status_comments c where c.status_id = p.id::uuid)
+        when 'media'  then (select count(*)::int from public.feed_media_post_comments c where c.post_id = p.id::uuid)
+      end as comment_count,
+      case p.kind
+        when 'note'   then (select count(*)::int from public.map_note_likes l where l.note_id = p.id::uuid)
+        when 'game'   then (select count(*)::int from public.game_likes l where l.game_id = p.id::uuid)
+        when 'status' then (select count(*)::int from public.status_likes l where l.status_id = p.id::uuid)
+        when 'media'  then (select count(*)::int from public.feed_media_post_likes l where l.post_id = p.id::uuid)
+      end as like_count,
+      case p.kind
+        when 'note'   then exists (select 1 from public.map_note_likes l where l.note_id = p.id::uuid and l.user_id = (select me from cfg))
+        when 'game'   then exists (select 1 from public.game_likes l where l.game_id = p.id::uuid and l.user_id = (select me from cfg))
+        when 'status' then exists (select 1 from public.status_likes l where l.status_id = p.id::uuid and l.user_id = (select me from cfg))
+        when 'media'  then exists (select 1 from public.feed_media_post_likes l where l.post_id = p.id::uuid and l.user_id = (select me from cfg))
+      end as liked_by_me
+  ) e on true
+  -- The card a joinable game renders: the same keys as `get_unified_feed`'s `game` column.
+  left join lateral (
+    select jsonb_build_object(
+      'starts_at',         g.starts_at,
+      'ends_at',           g.ends_at,
+      'ended_at',          g.ended_at,
+      'live_started_at',   g.live_started_at,
+      'duration_minutes',  g.duration_minutes,
+      'status',            g.status,
+      'location_label',    g.location_label,
+      'spots_needed',      g.spots_needed,
+      'participant_count', coalesce(part.player_cnt, 0),
+      'substitute_count',  coalesce(part.sub_cnt, 0),
+      'spots_remaining',   greatest(g.spots_needed - coalesce(part.player_cnt, 0), 0),
+      'distance_km',       public.haversine_km((select qlat from cfg), (select qlng from cfg), g.lat, g.lng),
+      'requirements',      coalesce(g.requirements, '{}'::jsonb),
+      'joined_by_me',      exists (
+                             select 1 from public.game_participants gp
+                              where gp.game_id = g.id and gp.user_id = (select me from cfg)
+                           )
+    ) as game
+      from public.games g
+      left join lateral (
+        select
+          count(*) filter (where gp.role != 'substitute')::int as player_cnt,
+          count(*) filter (where gp.role  = 'substitute')::int as sub_cnt
+        from public.game_participants gp
+        where gp.game_id = g.id
+      ) part on true
+     where p.kind = 'game'
+       and g.id = p.id::uuid
+  ) gm on true
+  order by p.created_at desc, p.id desc;
+$function$;
+
 CREATE OR REPLACE FUNCTION public.get_follow_requests()
  RETURNS TABLE(follower_id uuid, display_name text, avatar_url text, created_at timestamp with time zone)
  LANGUAGE sql
@@ -3497,6 +3686,60 @@ AS $function$
    where g.created_by = auth.uid()
      and i.status = 'pending'
    order by i.created_at desc;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_saved_feed(p_before timestamp with time zone DEFAULT NULL::timestamp with time zone, p_limit integer DEFAULT 24)
+ RETURNS TABLE(item_kind text, item_id text, saved_at timestamp with time zone, created_at timestamp with time zone, title text, body text, sport text, storage_path text, starts_at timestamp with time zone, location_label text, created_by uuid, author_name text, author_avatar_url text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+  select *
+    from (
+      select
+        s.item_kind,
+        s.item_id,
+        s.created_at as saved_at,
+        m.created_at,
+        null::text   as title,
+        m.body,
+        null::text   as sport,
+        m.storage_path,
+        null::timestamptz as starts_at,
+        null::text   as location_label,
+        m.user_id    as created_by,
+        p.display_name as author_name,
+        p.avatar_url   as author_avatar_url
+      from public.feed_saves s
+      join public.feed_media_posts m on m.id::text = s.item_id
+      left join public.profiles p on p.id = m.user_id
+      where s.user_id = (select auth.uid())
+        and s.item_kind = 'media'
+        and (p_before is null or s.created_at < p_before)
+      union all
+      select
+        s.item_kind,
+        s.item_id,
+        s.created_at as saved_at,
+        g.created_at,
+        g.title,
+        g.description as body,
+        g.sport,
+        null::text   as storage_path,
+        g.starts_at,
+        g.location_label,
+        g.created_by,
+        p.display_name as author_name,
+        p.avatar_url   as author_avatar_url
+      from public.feed_saves s
+      join public.games g on g.id::text = s.item_id
+      left join public.profiles p on p.id = g.created_by
+      where s.user_id = (select auth.uid())
+        and s.item_kind = 'game'
+        and (p_before is null or s.created_at < p_before)
+    ) saved
+   order by saved.saved_at desc, saved.item_id desc
+   limit greatest(1, least(60, coalesce(p_limit, 24)));
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_my_saved_venues(p_limit integer DEFAULT 100)
@@ -6456,6 +6699,43 @@ begin
 end
 $function$;
 
+CREATE OR REPLACE FUNCTION public.toggle_feed_save(p_kind text, p_id text)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid uuid := (select auth.uid());
+  v_n   int;
+begin
+  if v_uid is null then raise exception 'not_signed_in' using errcode = '42501'; end if;
+  if p_kind not in ('media', 'game') then
+    raise exception 'unsupported_kind' using errcode = '22023';
+  end if;
+  if coalesce(btrim(p_id), '') = '' then
+    raise exception 'missing_item' using errcode = '22023';
+  end if;
+
+  delete from public.feed_saves
+   where user_id = v_uid and item_kind = p_kind and item_id = p_id;
+  get diagnostics v_n = row_count;
+  if v_n > 0 then return false; end if;
+
+  if p_kind = 'media' then
+    perform 1 from public.feed_media_posts m where m.id::text = p_id;
+  else
+    perform 1 from public.games g where g.id::text = p_id;
+  end if;
+  if not found then
+    raise exception 'not_found' using errcode = 'P0002';
+  end if;
+
+  insert into public.feed_saves (user_id, item_kind, item_id)
+  values (v_uid, p_kind, p_id)
+  on conflict do nothing;
+  return true;
+end $function$;
+
 CREATE OR REPLACE FUNCTION public.toggle_game_comment_like(p_comment_id uuid)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -7270,6 +7550,8 @@ alter table public.feed_media_post_likes enable row level security;
 
 alter table public.feed_media_posts enable row level security;
 
+alter table public.feed_saves enable row level security;
+
 alter table public.game_chat_invites enable row level security;
 
 alter table public.game_comment_likes enable row level security;
@@ -7441,6 +7723,10 @@ create policy "feed_media_posts: insert own" on public.feed_media_posts as PERMI
 create policy "feed_media_posts: visible" on public.feed_media_posts as PERMISSIVE for SELECT to authenticated using (((user_id = ( SELECT auth.uid() AS uid)) OR ((visibility = 'public'::text) AND (NOT COALESCE(( SELECT ((p.athlete_profile ->> 'is_private'::text))::boolean AS bool
    FROM profiles p
   WHERE (p.id = feed_media_posts.user_id)), false))) OR ((visibility = ANY (ARRAY['public'::text, 'squad'::text])) AND is_squad(( SELECT auth.uid() AS uid), user_id))));
+
+create policy "feed_saves: read own" on public.feed_saves as PERMISSIVE for SELECT to authenticated using ((user_id = ( SELECT auth.uid() AS uid)));
+
+create policy "feed_saves: write own" on public.feed_saves as PERMISSIVE for ALL to authenticated using ((user_id = ( SELECT auth.uid() AS uid))) with check ((user_id = ( SELECT auth.uid() AS uid)));
 
 create policy "game_chat_invites: insert via rpc only" on public.game_chat_invites as PERMISSIVE for INSERT to authenticated with check (false);
 
@@ -7719,6 +8005,8 @@ create policy "venue_reviews: update own" on public.venue_reviews as PERMISSIVE 
 -- Comments
 -- ======================================================================
 
+comment on table public.feed_saves is 'Posts (feed_media_posts) and games a member saved from the feed. No FK: item_id points at one of two tables; the read drops saves whose item is gone or no longer visible.';
+
 comment on table public.game_comments is 'Public conversation on a game, for people deciding whether to join. Distinct from game_messages, which is the private thread for people who already have.';
 
 comment on table public.game_outcome_reports is 'One answer per participant to "did it happen?", asked in the game chat once the game is over. The honest denominator for games-played over games-created.';
@@ -7767,11 +8055,15 @@ comment on function public.end_game(p_game_id uuid) is 'Host ends their own game
 
 comment on function public.games_set_ends_at() is 'Keeps games.ends_at = starts_at + duration_minutes, except when the statement set ends_at deliberately (start_game) or the game is already completed/cancelled. Fires BEFORE INSERT OR UPDATE OF starts_at, duration_minutes.';
 
+comment on function public.get_feed_page(p_lat double precision, p_lng double precision, p_scope text, p_before timestamp with time zone, p_before_id text, p_limit integer) is 'One page of the feed — notes, games, statuses and photos/reels — newest first, keyset-paged on (created_at, id). p_scope: for_you | following | notes. Carries the author''s name and avatar, like/comment counts, liked_by_me, saved_by_me, and for games the same `game` jsonb as get_unified_feed. Security invoker: visibility is each table''s own RLS.';
+
 comment on function public.get_games_at_venue(p_lat double precision, p_lng double precision, p_radius_m double precision, p_include_completed boolean, p_limit integer) is 'Games hosted within a radius of a point, newest first, past ones flagged. The venue card''s "played here" history.';
 
 comment on function public.get_games_nearby(lat double precision, lng double precision, radius_km double precision) is 'Games near a point for a signed-in viewer, nearest first, gender- and TTL-filtered. Carries the host denormalised (name, avatar, sportsmanship) so a card can name the host without a second round-trip per pin.';
 
 comment on function public.get_my_game_inbox() is 'Every game you hold a participant row for, newest activity first, regardless of date — the one surface that does not filter by time, so it returns the full lifecycle (status, ends_at, ended_at, live_started_at) and lets the client decide what is over. Rows you archived come back only when a newer message arrives.';
+
+comment on function public.get_my_saved_feed(p_before timestamp with time zone, p_limit integer) is 'The caller''s saved photos/reels and games, newest save first, keyset-paged on saved_at. Items the caller can no longer see (deleted, private) are left out.';
 
 comment on function public.get_shop_cards(p_ids uuid[]) is 'Grid cards for up to 100 product ids, in the order given (a guest''s on-device saves). Catalog data only.';
 
@@ -7792,6 +8084,8 @@ comment on function public.map_note_in_place_history(p_expires_at timestamp with
 comment on function public.map_note_lifetime() is 'The longest a map note can stay up after it is posted (its author picks up to this). Mirrored in src/lib/noteLifetime.ts.';
 
 comment on function public.shop_merge_wishlist(p_ids uuid[]) is 'Fold a guest''s on-device saves (newest first, at most 100) into the caller''s wishlist at sign-in. Returns rows added.';
+
+comment on function public.toggle_feed_save(p_kind text, p_id text) is 'Save or unsave a photo/reel (media) or a game from the feed; returns true when it is now saved. Only items visible to the caller (their own RLS) can be saved.';
 
 -- ======================================================================
 -- Privileges — tables and views
@@ -7870,6 +8164,12 @@ grant delete, insert, maintain, references, select, trigger, truncate, update on
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.feed_media_posts to authenticated;
 
 grant delete, insert, maintain, references, select, trigger, truncate, update on table public.feed_media_posts to service_role;
+
+revoke all on table public.feed_saves from public, anon, authenticated, service_role;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.feed_saves to authenticated;
+
+grant delete, insert, maintain, references, select, trigger, truncate, update on table public.feed_saves to service_role;
 
 revoke all on table public.game_chat_invites from public, anon, authenticated, service_role;
 
@@ -8499,6 +8799,12 @@ grant execute on function public.get_athlete_reputation(p_athlete uuid) to authe
 
 grant execute on function public.get_athlete_reputation(p_athlete uuid) to service_role;
 
+revoke all on function public.get_feed_page(p_lat double precision, p_lng double precision, p_scope text, p_before timestamp with time zone, p_before_id text, p_limit integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_feed_page(p_lat double precision, p_lng double precision, p_scope text, p_before timestamp with time zone, p_before_id text, p_limit integer) to authenticated;
+
+grant execute on function public.get_feed_page(p_lat double precision, p_lng double precision, p_scope text, p_before timestamp with time zone, p_before_id text, p_limit integer) to service_role;
+
 revoke all on function public.get_follow_requests() from public, anon, authenticated, service_role;
 
 grant execute on function public.get_follow_requests() to authenticated;
@@ -8700,6 +9006,12 @@ revoke all on function public.get_my_pending_invites() from public, anon, authen
 grant execute on function public.get_my_pending_invites() to authenticated;
 
 grant execute on function public.get_my_pending_invites() to service_role;
+
+revoke all on function public.get_my_saved_feed(p_before timestamp with time zone, p_limit integer) from public, anon, authenticated, service_role;
+
+grant execute on function public.get_my_saved_feed(p_before timestamp with time zone, p_limit integer) to authenticated;
+
+grant execute on function public.get_my_saved_feed(p_before timestamp with time zone, p_limit integer) to service_role;
 
 revoke all on function public.get_my_saved_venues(p_limit integer) from public, anon, authenticated, service_role;
 
@@ -9194,6 +9506,12 @@ revoke all on function public.suggest_venue_edit(p_venue_id text, p_field text, 
 grant execute on function public.suggest_venue_edit(p_venue_id text, p_field text, p_value text) to authenticated;
 
 grant execute on function public.suggest_venue_edit(p_venue_id text, p_field text, p_value text) to service_role;
+
+revoke all on function public.toggle_feed_save(p_kind text, p_id text) from public, anon, authenticated, service_role;
+
+grant execute on function public.toggle_feed_save(p_kind text, p_id text) to authenticated;
+
+grant execute on function public.toggle_feed_save(p_kind text, p_id text) to service_role;
 
 revoke all on function public.toggle_game_comment_like(p_comment_id uuid) from public, anon, authenticated, service_role;
 

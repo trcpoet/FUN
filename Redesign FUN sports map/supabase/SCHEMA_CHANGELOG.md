@@ -1,6 +1,6 @@
 # Schema changelog
 
-## 2026-12-13 — The feed, a page at a time, with authors; saved posts (not yet applied)
+## 2026-12-13 — The feed, a page at a time, with authors; saved posts
 
 `20261213100000_feed_saves.sql`, `20261213110000_get_feed_page.sql`.
 
@@ -8,8 +8,8 @@ The redesigned feed scrolls without end, leads every post with its author and ha
 `get_feed_page` returns one page of notes, games, statuses and photos with who posted them, the
 counts and whether you saved it — one read where there were four plus three per photo — and
 decides "Following" on the server. `feed_saves` holds the saves (photos and games only: notes
-and statuses end on their own). Both additive and security invoker; the client falls back to
-`get_unified_feed` until they are applied. See `MIGRATION_ORDER.md`.
+and statuses end on their own). Both additive and security invoker, applied to production 2026-12-13; a
+client without them falls back to `get_unified_feed`. See `MIGRATION_ORDER.md`.
 
 ## 2026-12-11 — Every venue within the radius, not the nearest 1,000
 

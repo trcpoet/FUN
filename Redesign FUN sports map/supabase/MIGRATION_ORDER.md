@@ -851,7 +851,7 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
-- **`20261213100000_feed_saves.sql` — ⏳ NOT YET APPLIED (waiting for an explicit OK).** Additive:
+- **`20261213100000_feed_saves.sql` — ✅ APPLIED 2026-12-13** (after Tahsin's explicit OK). Additive:
   a table, two policies, three functions. `feed_saves (user_id, item_kind in ('media','game'),
   item_id text, created_at)` — the photos/reels and games a member saved from the feed; RLS: read
   and write own rows only, `anon` revoked. `toggle_feed_save(p_kind, p_id)` (security invoker:
@@ -860,8 +860,11 @@ is done.
   now-private item drops out). Execute: `authenticated`, `service_role`. Apply **before** the next.
   Rehearsed on Homebrew Postgres 18 over `schema.sql`: save/unsave, saved_by_me, the saved list,
   an invisible post and a note refused, another member reads none of the saves.
+  Dry-run on production in a rolled-back transaction, then applied and ledgered. After applying:
+  table with RLS on, both policies, both functions security invoker; `authenticated` may
+  execute, `anon` may not (and cannot read the table); over `/rest/v1` a guest gets 401/42501.
 
-- **`20261213110000_get_feed_page.sql` — ⏳ NOT YET APPLIED (waiting for an explicit OK).**
+- **`20261213110000_get_feed_page.sql` — ✅ APPLIED 2026-12-13** (after Tahsin's explicit OK).
   Additive: one function. `get_feed_page(p_lat, p_lng, p_scope, p_before, p_before_id, p_limit)`
   — notes, games, statuses and photos/reels, newest first, keyset-paged on `(created_at, id)`,
   with author name/avatar, like/comment counts, liked_by_me, saved_by_me, a note's expires_at, and
@@ -874,6 +877,12 @@ is done.
   rows: non-media rows identical to `get_unified_feed`; media identical to what RLS shows;
   paging two at a time reproduces the full order with no repeats; following = accepted only;
   notes = live within 25 km; counts and authors right; `anon` refused.
+  Dry-run on production in a rolled-back transaction as a signed-in stand-in with no follows
+  (Hoboken and Grapevine): it runs under RLS, paging 10 at a time equals one 50-row call, and
+  its non-media rows equal `get_unified_feed`'s for the same window (both were nearly empty that
+  day: no live public notes, games or statuses); first page 80–370 ms. Applied and ledgered.
+  After applying: one overload, security invoker, `authenticated` execute only,
+  `get_unified_feed` unchanged; over `/rest/v1` a guest gets 401/42501.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
