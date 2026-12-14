@@ -129,9 +129,24 @@ function ErrorRetry({ message, onRetry }: { message: string; onRetry: () => void
   );
 }
 
-function globalNetworkRowKey(row: GlobalNetworkItem, index: number): string {
+/**
+ * What a row is, never where it sits: a card keeps its state (a reply being typed) when rows
+ * above it come or go — a note ending, a new post on top.
+ */
+function globalNetworkRowKey(row: GlobalNetworkItem): string {
   if (row.type === "media") return `m:${row.item.id}`;
-  return `${row.item.kind}:${row.item.id}:${index}`;
+  return `${row.item.kind}:${row.item.id}`;
+}
+
+/** One card per post, so every key is unique. */
+function uniqueRows(rows: GlobalNetworkItem[]): GlobalNetworkItem[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = globalNetworkRowKey(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 
@@ -223,7 +238,8 @@ const TAB_IDS: readonly TabId[] = ["foryou", "following", "notes", "similar", "n
 const TAB_ALIASES: Record<string, TabId> = { discovery: "foryou", activity: "foryou", friends: "following" };
 
 function parseTab(value: string | null): TabId {
-  if (value && TAB_ALIASES[value]) return TAB_ALIASES[value]!;
+  // Own keys only: `?tab=constructor` must not find Object's.
+  if (value && Object.prototype.hasOwnProperty.call(TAB_ALIASES, value)) return TAB_ALIASES[value]!;
   return TAB_IDS.find((t) => t === value) ?? "foryou";
 }
 
@@ -289,17 +305,12 @@ export default function Feed() {
   const liveLoading = coords ? live.loading : locating;
   const refreshing = media.refreshing || unifiedQuery.refreshing || live.refreshing;
 
-  /** Deferred to the tabs that show them; most visits never open either. */
-  // Players like you: the Similar view, and the rail / shelf beside For you.
-  const similar = useQuery(
-    (tab === "similar" || tab === "foryou") && coords && discoverableForMatching ? feedQueries.similar(userId, coords) : null,
-    FEED_TTL_MS,
-  );
-  // Who you follow: the Following stream, and the Follow buttons beside For you.
-  const following = useQuery(
-    (tab === "following" || tab === "foryou" || tab === "similar") && userId ? feedQueries.following(userId) : null,
-    FEED_TTL_MS,
-  );
+  // Players like you: the Similar view, the phone's shelf, and the desktop rail — which is beside
+  // every tab, so the read runs on every tab. Disabled, it would hand the rail an empty list
+  // that reads as "nobody within 25 km".
+  const similar = useQuery(coords && discoverableForMatching ? feedQueries.similar(userId, coords) : null, FEED_TTL_MS);
+  // Who you follow: the Following stream, and the Follow buttons beside every tab.
+  const following = useQuery(userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
   // The rail's three games — the same entry the shelf and the map's prefetch fill.
   const suggested = useQuery(coords ? feedQueries.suggested(userId, coords, SUGGESTED_RADIUS_KM) : null, FEED_TTL_MS);
   const followedIds = following.data ?? null;
@@ -310,6 +321,8 @@ export default function Feed() {
   const [localNewsLoadingMore, setLocalNewsLoadingMore] = useState(false);
   const [placeLabel, setPlaceLabel] = useState<string | null>(null);
   const [enablingDiscovery, setEnablingDiscovery] = useState(false);
+  /** The rail shows five stories; "Show more" opens the rest in place. */
+  const [railNewsOpen, setRailNewsOpen] = useState(false);
 
   const newsKey = coords ? feedQueries.news(coords).key : null;
   const extraNews = newsMore && newsMore.key === newsKey ? newsMore : null;
@@ -384,9 +397,11 @@ export default function Feed() {
   /** Everything from the people you actually follow, newest first. */
   const followingStream = useMemo(() => {
     if (!followedIds || followedIds.size === 0) return [];
-    return mergeGlobalNetworkChronological(
-      unified.filter((it) => it.created_by != null && followedIds.has(it.created_by)),
-      mediaPosts.filter((m) => followedIds.has(m.user_id)),
+    return uniqueRows(
+      mergeGlobalNetworkChronological(
+        unified.filter((it) => it.created_by != null && followedIds.has(it.created_by)),
+        mediaPosts.filter((m) => followedIds.has(m.user_id)),
+      ),
     );
   }, [followedIds, unified, mediaPosts]);
 
@@ -402,10 +417,13 @@ export default function Feed() {
    * newest first. Explore and Feed were two halves of this (public only, then public + squad);
    * the server already decides what each person may see, so one stream says it once.
    */
-  const forYou = useMemo(() => mergeGlobalNetworkChronological(unified, mediaPosts), [unified, mediaPosts]);
+  const forYou = useMemo(() => uniqueRows(mergeGlobalNetworkChronological(unified, mediaPosts)), [unified, mediaPosts]);
 
   const liveNotes = useMemo(() => liveItems.filter((it) => it.kind === "note"), [liveItems]);
-  const noteRows = useMemo<GlobalNetworkItem[]>(() => liveNotes.map((item) => ({ type: "unified", item })), [liveNotes]);
+  const noteRows = useMemo<GlobalNetworkItem[]>(
+    () => uniqueRows(liveNotes.map((item) => ({ type: "unified", item }))),
+    [liveNotes],
+  );
 
   /** Names and pictures for everyone on screen, in one read (games, notes and statuses carry only an id). */
   const authorIds = useMemo(
@@ -425,6 +443,7 @@ export default function Feed() {
 
   const globalStreamLoading = unifiedLoading || media.loading;
 
+
   /**
    * The pages one tap from here. Their code is lazy, and React Router holds the
    * current screen while a chunk downloads, so an unfetched one made a tile feel
@@ -441,9 +460,35 @@ export default function Feed() {
 
   const handleEnableDiscovery = useCallback(async () => {
     setEnablingDiscovery(true);
-    await updateMyProfileFields({ discoverable_for_matching: true });
+    const err = await updateMyProfileFields({ discoverable_for_matching: true });
     setEnablingDiscovery(false);
+    // Say why it is still off, and leave the button there to try again.
+    if (err) toast.error("Couldn't turn on matching", { description: err.message });
   }, [updateMyProfileFields]);
+
+  /** Players like you, in the stream on a phone (the rail has it on a wide screen). */
+  const playersShelf = (
+    <section aria-label="Players like you" className="space-y-3 lg:hidden">
+      <div className="flex items-center justify-between">
+        <h2 className="font-display text-base font-bold text-white">Players like you</h2>
+        {discoverableForMatching ? (
+          <button type="button" onClick={() => setTab("similar")} className="text-sm font-semibold text-primary hover:underline">
+            See all
+          </button>
+        ) : null}
+      </div>
+      <PlayersLikeYou
+        layout="shelf"
+        athletes={(similar.data ?? EMPTY).slice(0, 8)}
+        loading={similar.loading}
+        discoverable={discoverableForMatching}
+        enabling={enablingDiscovery}
+        onEnable={handleEnableDiscovery}
+        followedIds={followedIds}
+        onOpen={(id) => navigate(`/athlete/${encodeURIComponent(id)}`)}
+      />
+    </section>
+  );
 
   useEffect(() => {
     if (!coords) {
@@ -556,16 +601,22 @@ export default function Feed() {
       {/* Snapgram's Home: a centred column of posts, and a rail of people and places beside it on a wide screen. */}
       <div className="relative mx-auto w-full max-w-[972px] px-4 pb-24 pt-6 lg:grid lg:grid-cols-[minmax(0,600px)_340px] lg:justify-center lg:gap-8">
       <main className="min-w-0 space-y-6">
+        {/*
+          Mounted on every tab and hidden off For you: a draft — or a status on its way — survives a
+          look at Notes, and coming back can't send the same status twice.
+        */}
+        <div hidden={tab !== "foryou"}>
+          <FeedComposer
+            avatarUrl={myAvatarUrl ?? null}
+            onPost={handlePostUpdate}
+            onPhoto={() => navigate("/profile?compose=photo")}
+            onNote={() => navigate("/?host=note")}
+            onHost={() => navigate("/?host=1")}
+          />
+        </div>
+
         {tab === "foryou" && (
           <div className="space-y-6">
-            <FeedComposer
-              avatarUrl={myAvatarUrl ?? null}
-              onPost={handlePostUpdate}
-              onPhoto={() => navigate("/profile?compose=photo")}
-              onNote={() => navigate("/?host=note")}
-              onHost={() => navigate("/?host=1")}
-            />
-
             {/* On a phone the rail's best parts sit in the stream; on a wide screen they are beside it. */}
             <div className="lg:hidden">
               <SuggestedGamesShelf
@@ -576,6 +627,7 @@ export default function Feed() {
                 mySports={athleteProfile?.primarySports ?? undefined}
                 onOpenGame={(gameId) => navigate(`/?focusGameId=${encodeURIComponent(gameId)}`)}
                 onHostGame={() => navigate("/?host=1")}
+                onSeeAll={() => navigate("/feed/games")}
               />
             </div>
 
@@ -591,34 +643,15 @@ export default function Feed() {
             ) : (
               <ul className="space-y-6">
                 {forYou.map((row, i) => (
-                  <li key={globalNetworkRowKey(row, i)} className="space-y-6">
+                  <li key={globalNetworkRowKey(row)} className="space-y-6">
                     {renderGlobalNetworkItem(row, postCtx)}
-                    {i === 2 ? (
-                      <section aria-label="Players like you" className="space-y-3 lg:hidden">
-                        <div className="flex items-center justify-between">
-                          <h2 className="font-display text-base font-bold text-white">Players like you</h2>
-                          {discoverableForMatching ? (
-                            <button type="button" onClick={() => setTab("similar")} className="text-sm font-semibold text-primary hover:underline">
-                              See all
-                            </button>
-                          ) : null}
-                        </div>
-                        <PlayersLikeYou
-                          layout="shelf"
-                          athletes={(similar.data ?? EMPTY).slice(0, 8)}
-                          loading={similar.loading}
-                          discoverable={discoverableForMatching}
-                          enabling={enablingDiscovery}
-                          onEnable={handleEnableDiscovery}
-                          followedIds={followedIds}
-                          onOpen={(id) => navigate(`/athlete/${encodeURIComponent(id)}`)}
-                        />
-                      </section>
-                    ) : null}
+                    {i === 2 ? playersShelf : null}
                   </li>
                 ))}
               </ul>
             )}
+            {/* A short stream still gets it, after the last post (or the empty state). */}
+            {!globalStreamLoading && forYou.length < 3 ? playersShelf : null}
 
             <div className="lg:hidden">
               <LocalNewsSection
@@ -641,6 +674,9 @@ export default function Feed() {
               <div className="rounded-[24px] bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">
                 Turn on location to load nearby map notes.
               </div>
+            ) : live.error && !live.data ? (
+              // A failed read is not an empty one: say so, and offer the retry.
+              <ErrorRetry message={friendlyRpcError(live.error, "map notes")} onRetry={live.refetch} />
             ) : !coords || liveLoading ? (
               <LiveSectionSkeleton />
             ) : noteRows.length === 0 ? (
@@ -652,8 +688,8 @@ export default function Feed() {
               </div>
             ) : (
               <ul className="space-y-6">
-                {noteRows.map((row, i) => (
-                  <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
+                {noteRows.map((row) => (
+                  <li key={globalNetworkRowKey(row)}>{renderGlobalNetworkItem(row, postCtx)}</li>
                 ))}
               </ul>
             )}
@@ -781,11 +817,14 @@ export default function Feed() {
                 </button>
               </div>
             ) : (
-              <ul className="space-y-6">
-                {followingStream.map((row, i) => (
-                  <li key={globalNetworkRowKey(row, i)}>{renderGlobalNetworkItem(row, postCtx)}</li>
-                ))}
-              </ul>
+              <>
+                <ul className="space-y-6">
+                  {followingStream.map((row) => (
+                    <li key={globalNetworkRowKey(row)}>{renderGlobalNetworkItem(row, postCtx)}</li>
+                  ))}
+                </ul>
+                {playersShelf}
+              </>
             )}
           </section>
         )}
@@ -911,13 +950,17 @@ export default function Feed() {
           </RailCard>
           <NearbyCard placeLabel={placeLabel} onOpen={() => navigate("/nearby")} />
           <LocalNewsSection
-            items={localNews.slice(0, 5)}
+            items={railNewsOpen ? localNews : localNews.slice(0, 5)}
             loading={news.loading || locating}
             loadingMore={localNewsLoadingMore}
             error={news.error}
             locationLabel={placeLabel}
-            available={Math.min(localNewsAvailable, 5)}
-            onLoadMore={handleLoadMoreLocalNews}
+            available={localNewsAvailable}
+            // First "Show more" opens what is already loaded; after that it loads more.
+            onLoadMore={() => {
+              if (!railNewsOpen && localNews.length > 5) setRailNewsOpen(true);
+              else handleLoadMoreLocalNews();
+            }}
           />
         </div>
       </aside>

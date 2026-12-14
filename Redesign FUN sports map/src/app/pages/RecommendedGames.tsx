@@ -96,7 +96,7 @@ export default function RecommendedGames() {
       }
       placeLabel={placeLabel}
       onBack={goBack}
-      backLabel="Back to Explore"
+      backLabel="Back to the feed"
     >
       {unavailable ? (
         <div className="rounded-xl bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">

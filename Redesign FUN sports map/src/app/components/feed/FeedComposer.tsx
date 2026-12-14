@@ -37,10 +37,14 @@ export function FeedComposer({
     setBusy(true);
     const ok = await onPost(body);
     setBusy(false);
-    if (ok) {
-      setDraft("");
-      setOpen(false);
-    }
+    if (!ok) return; // the draft stays, to try again
+    // Text typed while it was posting is a new draft: keep it, and keep the editor open.
+    let cleared = false;
+    setDraft((d) => {
+      cleared = d.trim() === body;
+      return cleared ? "" : d;
+    });
+    if (cleared) setOpen(false);
   };
 
   const actions = [

@@ -4,7 +4,8 @@ export function formatRelativeShort(iso: string | null | undefined): string | nu
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
   const sec = Math.round((Date.now() - d.getTime()) / 1000);
-  if (sec < 45) return "just now";
+  // Under a minute is "just now": rounding 45–59 s down printed "0m ago".
+  if (sec < 60) return "just now";
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min}m ago`;
   const hr = Math.floor(min / 60);

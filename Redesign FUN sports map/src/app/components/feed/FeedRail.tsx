@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, Loader2, MapPin, UserRound, Users } from "lucide-react";
 import { toast } from "sonner";
-import { followUser, type SuggestedGameRow } from "../../../lib/api";
+import { followUser, getMyFollowState, type SuggestedGameRow } from "../../../lib/api";
+import { useSharedNow } from "../../../hooks/useSharedNow";
 import { prefetchPublicProfile } from "../../../lib/profileQueries";
 import { sportEmojiFor } from "../../../lib/sportDisplay";
 import type { SimilarAthleteRow } from "../../../lib/supabase";
@@ -76,7 +77,10 @@ export function PlayersLikeYou({
       toast.error("Couldn't follow", { description: error.message });
       return;
     }
-    setFollow((f) => ({ ...f, [id]: status === "pending" ? "requested" : "following" }));
+    // "pending" is what a private account's request returns — even when they had already said
+    // yes since this list loaded. The stored relationship decides.
+    const stored = status === "pending" ? await getMyFollowState(id) : status;
+    setFollow((f) => ({ ...f, [id]: stored === "accepted" ? "following" : "requested" }));
   };
 
   if (!discoverable) {
@@ -196,7 +200,8 @@ export function GamesForYou({
   onOpen: (gameId: string) => void;
   onHost: () => void;
 }) {
-  const now = Date.now();
+  // The clock the phone's shelf uses: "Starts in 1 min" moves on even when nothing else does.
+  const now = useSharedNow(30_000);
   if (loading) {
     return (
       <div className="space-y-3" aria-label="Loading games">

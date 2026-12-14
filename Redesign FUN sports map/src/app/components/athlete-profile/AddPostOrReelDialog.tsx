@@ -56,6 +56,15 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const croppedPixelsRef = useRef<Area | null>(null);
+  /**
+   * How far this upload got. "Try again" picks up from there: the file is not uploaded twice,
+   * the post does not reach the feed twice, and the profile does not get a second copy.
+   */
+  const progressRef = useRef<{
+    file: File;
+    uploaded?: { url: string; path: string | null; mediaKind: "image" | "video" };
+    shared?: boolean;
+  } | null>(null);
 
   const resetCropState = useCallback(() => {
     setSquareCrop(true);
@@ -76,7 +85,14 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     setError(null);
     setVisibility("public");
     resetCropState();
+    progressRef.current = null;
   }, [open, kind, resetCropState]);
+
+  // A new crop is new pixels to upload — unless the post has already gone out with the old ones.
+  useEffect(() => {
+    const p = progressRef.current;
+    if (p && !p.shared) p.uploaded = undefined;
+  }, [crop, zoom, squareCrop]);
 
   useEffect(() => {
     return () => {
@@ -94,6 +110,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
       setCaptionOrTitle("");
       setError(null);
       resetCropState();
+      progressRef.current = null;
     }
     onOpenChange(next);
   };
@@ -125,63 +142,82 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     }
     setError(null);
     setSaving(true);
+    if (progressRef.current?.file !== file) progressRef.current = { file };
+    const progress = progressRef.current;
     try {
-      let uploadFile: File = file;
+      if (!progress.uploaded) {
+        let uploadFile: File = file;
 
-      if (file.type.startsWith("image/") && squareCrop) {
-        if (!croppedPixelsRef.current) {
-          setError("Wait a moment for the crop preview to finish loading, or turn off square crop.");
-          setSaving(false);
-          return;
+        if (file.type.startsWith("image/") && squareCrop) {
+          if (!croppedPixelsRef.current) {
+            setError("Wait a moment for the crop preview to finish loading, or turn off square crop.");
+            setSaving(false);
+            return;
+          }
+          uploadFile = await getCroppedImageFile(previewUrl, croppedPixelsRef.current, file.name, {
+            maxEdge: 1920,
+            mimeType: outputMime(file.type),
+          });
+        } else if (file.type.startsWith("image/")) {
+          // Always downscale large images even without crop (avoids multi-MB uploads).
+          uploadFile = await resizeImageFile(previewUrl, file.name, {
+            maxEdge: 1600,
+            mimeType: outputMime(file.type),
+            quality: 0.82,
+          });
         }
-        uploadFile = await getCroppedImageFile(previewUrl, croppedPixelsRef.current, file.name, {
-          maxEdge: 1920,
-          mimeType: outputMime(file.type),
-        });
-      } else if (file.type.startsWith("image/")) {
-        // Always downscale large images even without crop (avoids multi-MB uploads).
-        uploadFile = await resizeImageFile(previewUrl, file.name, {
-          maxEdge: 1600,
-          mimeType: outputMime(file.type),
-          quality: 0.82,
-        });
+
+        const folder = kind === "post" ? "posts" : "reels";
+        const { url, path, error: upErr } = await uploadProfileFeedMedia(uploadFile, folder);
+        if (upErr || !url) throw new Error(upErr?.message ?? "Upload failed");
+        progress.uploaded = {
+          url,
+          path: path ?? null,
+          mediaKind: uploadFile.type.startsWith("video/") ? "video" : "image",
+        };
       }
 
-      const folder = kind === "post" ? "posts" : "reels";
-      const { url, path, error: upErr } = await uploadProfileFeedMedia(uploadFile, folder);
-      if (upErr || !url) throw new Error(upErr?.message ?? "Upload failed");
-
-      const mediaKind = uploadFile.type.startsWith("video/") ? ("video" as const) : ("image" as const);
+      const { url, path, mediaKind } = progress.uploaded;
       const text = captionOrTitle.trim();
 
-      // Publish to the shared feed (feed_media_posts) with the chosen audience.
-      if (path) {
+      // Publish to the shared feed (feed_media_posts) with the chosen audience. A failure is
+      // said, not logged: the profile entry alone is no evidence the post is on the feed.
+      if (path && !progress.shared) {
         const { error: feedErr } = await createFeedMediaPost({
           storagePath: path,
           body: text,
           visibility,
         });
-        if (feedErr) console.error("Feed publish failed:", feedErr.message);
-      }
-      if (kind === "post") {
-        const post: ActivityPost = {
-          id: newId("post"),
-          caption: text,
-          mediaUrl: url,
-          mediaKind,
-        };
-        await onSave({ type: "post", post });
-      } else {
-        const highlight: HighlightEntry = {
-          id: newId("reel"),
-          kind: "clip",
-          title: text,
-          thumbUrl: url,
-          mediaKind,
-        };
-        await onSave({ type: "reel", highlight });
+        if (feedErr) throw new Error("Couldn't post it to the feed. Try again — it won't upload twice.");
+        progress.shared = true;
       }
 
+      try {
+        if (kind === "post") {
+          const post: ActivityPost = {
+            id: newId("post"),
+            caption: text,
+            mediaUrl: url,
+            mediaKind,
+          };
+          await onSave({ type: "post", post });
+        } else {
+          const highlight: HighlightEntry = {
+            id: newId("reel"),
+            kind: "clip",
+            title: text,
+            thumbUrl: url,
+            mediaKind,
+          };
+          await onSave({ type: "reel", highlight });
+        }
+      } catch (e) {
+        // The feed already has it: Try again finishes the profile, and posts nothing twice.
+        if (progress.shared) throw new Error("It's on the feed, but couldn't be added to your profile. Try again.");
+        throw e;
+      }
+
+      progressRef.current = null;
       handleOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save");
