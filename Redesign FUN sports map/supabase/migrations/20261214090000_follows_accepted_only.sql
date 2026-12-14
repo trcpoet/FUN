@@ -583,11 +583,22 @@ AS $function$
     and starts_at >= (p_starts_at - interval '2 hours')
     and starts_at <= (p_starts_at + interval '2 hours')
     and st_dwithin(location, st_point(p_lng, p_lat)::geography, p_radius_km * 1000.0)
-    -- Only games this viewer may see.
+    -- Only games this viewer may see — the games read policy, whole: your own and ones you're in;
+    -- otherwise the gender rule and (public or eligible).
     and (
-      coalesce(visibility, 'public') = 'public'
-      or created_by = auth.uid()
-      or public.is_eligible_to_join_game(id, auth.uid())
+      created_by = auth.uid()
+      or public.viewer_is_game_participant(id)
+      or (
+        public.can_view_game_for_gender(
+          (select p.gender from public.profiles p where p.id = auth.uid()),
+          (select h.gender from public.profiles h where h.id = games.created_by),
+          requirements->>'matchType'
+        )
+        and (
+          coalesce(visibility, 'public') = 'public'
+          or public.is_eligible_to_join_game(id, auth.uid())
+        )
+      )
     )
   order by distance_km asc
   limit 5;

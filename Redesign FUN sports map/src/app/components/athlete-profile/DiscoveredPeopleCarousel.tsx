@@ -76,6 +76,29 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
 
   /** Requests sent to private players on this visit: theirs to accept, so not "Following" yet. */
   const [requested, setRequested] = useState<Set<string>>(() => new Set());
+  /** Requests whose state couldn't be read back: checked again whenever the carousel reopens. */
+  const uncertainRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!expanded || uncertainRef.current.size === 0) return;
+    let cancelled = false;
+    for (const id of [...uncertainRef.current]) {
+      void readMyFollowState(id).then((state) => {
+        if (cancelled || state == null) return; // still unreadable: stays Requested
+        uncertainRef.current.delete(id);
+        if (state === "pending") return;
+        setRequested((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        if (state === "accepted") setFollowedAndCache((prev) => new Set(prev).add(id));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
   /** One action per player at a time: a second tap waits, so an old reply can't undo a newer one. */
   const [busy, setBusy] = useState<Set<string>>(() => new Set());
   const markBusy = (id: string, on: boolean) =>
@@ -123,7 +146,9 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
     // "pending" is what a private player's request returns — even from a server that predates
     // returning the stored answer, when they had already said yes. The stored relationship decides,
     // and only a confirmed "accepted" is kept as a follow: unreadable counts as still requested.
-    const stored = result.status === "pending" ? ((await readMyFollowState(id)) ?? "pending") : result.status;
+    const read = result.status === "pending" ? await readMyFollowState(id) : result.status;
+    if (read == null) uncertainRef.current.add(id);
+    const stored = read ?? "pending";
     if (error || stored !== "accepted") {
       setFollowedAndCache((prev) => {
         const next = new Set(prev);
