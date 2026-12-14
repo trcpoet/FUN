@@ -47,12 +47,17 @@ export function PostEngagementBar(props: {
   const freshLikes = initial?.likeCount;
   const freshComments = initial?.commentCount;
   const freshLiked = initial?.likedByMe;
+  // Comments: always the newest count — a like of ours doesn't change it.
+  useEffect(() => {
+    if (freshComments !== undefined) setCommentCount(freshComments);
+  }, [freshComments]);
+  // Likes: not while our own like is on its way — a row read before it lands would undo it; the
+  // next refresh after it settles brings the agreed numbers.
   useEffect(() => {
     if (freshLikes === undefined || likingRef.current) return;
     setLikeCount(freshLikes);
-    setCommentCount(freshComments ?? 0);
     setLiked(Boolean(freshLiked));
-  }, [freshLikes, freshComments, freshLiked]);
+  }, [freshLikes, freshLiked]);
 
   useEffect(() => {
     if (initial) return;

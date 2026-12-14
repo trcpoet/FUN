@@ -67,3 +67,23 @@ export async function rereadFeed(
   }
   return { first: head.data, more: { items, cursor } };
 }
+
+const rowTime = (row: GlobalNetworkItem) => (row.item as { created_at: string }).created_at;
+const rowId = (row: GlobalNetworkItem) => String((row.item as { id: string | number }).id);
+
+/**
+ * Rows strictly older than `pivot`, in the feed's order (newest first, then id): what lies below a
+ * point in the list. The same `(created_at, id)` order `get_feed_page` pages by.
+ */
+export function rowsOlderThan(rows: readonly GlobalNetworkItem[], pivot: GlobalNetworkItem): GlobalNetworkItem[] {
+  const pt = Date.parse(rowTime(pivot));
+  const pid = rowId(pivot);
+  return rows.filter((row) => {
+    const t = Date.parse(rowTime(row));
+    if (t !== pt) return t < pt;
+    const s = rowTime(row);
+    const ps = rowTime(pivot);
+    if (s !== ps) return s < ps;
+    return rowId(row) < pid;
+  });
+}

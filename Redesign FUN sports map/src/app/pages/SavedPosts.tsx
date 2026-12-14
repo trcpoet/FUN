@@ -114,6 +114,13 @@ function SavedPostsGrid() {
   const [moreError, setMoreError] = useState<string | null>(null);
   /** Removals on their way, one per tile. */
   const removingRef = useRef<Set<string>>(new Set());
+  /**
+   * Where the next page starts: the last row the server sent, not the last tile on screen — a
+   * removal must not move the boundary back into rows already loaded.
+   */
+  const [cursor, setCursor] = useState<string | null>(null);
+  /** Tiles removed on this visit: a page that was already on its way can't bring one back. */
+  const goneRef = useRef<Set<string>>(new Set());
 
   const loadFirst = useCallback(async () => {
     setLoading(true);
@@ -125,7 +132,9 @@ function SavedPostsGrid() {
     }
     setError(null);
     setMoreError(null);
+    goneRef.current.clear();
     setItems(data);
+    setCursor(data[data.length - 1]?.saved_at ?? null);
     setDone(data.length < PAGE);
   }, []);
 
@@ -133,11 +142,10 @@ function SavedPostsGrid() {
     void loadFirst();
   }, [loadFirst]);
 
-  const last = items[items.length - 1]?.saved_at ?? null;
   const loadMore = useCallback(async () => {
-    if (loadingMore || done || moreError || !last) return;
+    if (loadingMore || done || moreError || !cursor) return;
     setLoadingMore(true);
-    const { data, error: err } = await fetchMySavedFeed(last, PAGE);
+    const { data, error: err } = await fetchMySavedFeed(cursor, PAGE);
     setLoadingMore(false);
     if (err) {
       setMoreError(err.message);
@@ -145,14 +153,15 @@ function SavedPostsGrid() {
     }
     setItems((prev) => {
       const seen = new Set(prev.map(rowKey));
-      return [...prev, ...data.filter((it) => !seen.has(rowKey(it)))];
+      return [...prev, ...data.filter((it) => !seen.has(rowKey(it)) && !goneRef.current.has(rowKey(it)))];
     });
+    setCursor(data[data.length - 1]?.saved_at ?? cursor);
     if (data.length < PAGE) setDone(true);
-  }, [loadingMore, done, moreError, last]);
+  }, [loadingMore, done, moreError, cursor]);
   const moreRef = useLoadMoreSentinel(
     () => void loadMore(),
-    !done && !loadingMore && !moreError && items.length > 0,
-    items.length,
+    !done && !loadingMore && !moreError && cursor != null,
+    `${items.length}:${cursor ?? ""}`,
   );
 
   const unsave = async (it: SavedFeedItem) => {
@@ -163,6 +172,7 @@ function SavedPostsGrid() {
     // "Not saved", not a toggle: if another device already removed it, this can't save it again.
     const { saved, error: err } = await setFeedSave(it.item_kind, it.item_id, false);
     removingRef.current.delete(key);
+    if (!err && !saved) goneRef.current.add(key);
     if (err || saved) {
       // Only this tile comes back, where it belongs in the list as it is now.
       setItems((list) => restoreSavedRow(list, it));
@@ -195,7 +205,9 @@ function SavedPostsGrid() {
       </div>
     );
   }
-  if (items.length === 0) {
+  // Empty only when there is nothing left to load: with older pages still to come (or one that
+  // failed), every loaded tile having been removed is not "nothing saved".
+  if (items.length === 0 && done) {
     return (
       <div className="rounded-[24px] bg-surface-1/70 px-5 py-12 text-center">
         <Bookmark className="mx-auto size-8 text-primary" aria-hidden />

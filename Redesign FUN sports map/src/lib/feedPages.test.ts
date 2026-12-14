@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { feedPageCursor, feedPageRowToItem, type GlobalNetworkItem } from "./api";
-import { FEED_FIRST_PAGE, feedItemKey, mergeFeedPages, rereadFeed, type FeedPageReader } from "./feedPages";
+import { FEED_FIRST_PAGE, feedItemKey, mergeFeedPages, rereadFeed, rowsOlderThan, type FeedPageReader } from "./feedPages";
 
 const note = (id: string): GlobalNetworkItem =>
   ({ type: "unified", item: { kind: "note", id, created_at: "2026-12-13T10:00:00Z" } }) as unknown as GlobalNetworkItem;
@@ -147,5 +147,28 @@ describe("rereadFeed", () => {
     };
     const out = await rereadFeed(read, 60);
     expect("error" in out && out.error.message).toBe("503");
+  });
+});
+
+describe("rowsOlderThan", () => {
+  const at = (id: string, iso: string): GlobalNetworkItem =>
+    ({ type: "unified", item: { kind: "status", id, created_at: iso } }) as unknown as GlobalNetworkItem;
+  const a = at("a", "2026-12-14T10:00:00.000Z");
+  const b = at("b", "2026-12-14T09:00:00.000Z");
+  const c1 = at("c1", "2026-12-14T08:00:00.000Z");
+  const c2 = at("c2", "2026-12-14T08:00:00.000Z");
+
+  it("keeps what lies below the pivot, newest first", () => {
+    expect(ids(rowsOlderThan([a, b, c2, c1], b))).toEqual(["c2", "c1"]);
+  });
+
+  it("breaks a tie on time by id, as the server pages", () => {
+    expect(ids(rowsOlderThan([c2, c1], c2))).toEqual(["c1"]);
+    expect(ids(rowsOlderThan([c2, c1], c1))).toEqual([]);
+  });
+
+  it("never includes the pivot or anything above it", () => {
+    expect(ids(rowsOlderThan([a, b], a))).toEqual(["b"]);
+    expect(rowsOlderThan([a], a)).toEqual([]);
   });
 });

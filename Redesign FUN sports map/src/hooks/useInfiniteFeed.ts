@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchFeedPage, type FeedCursor, type FeedScope, type GlobalNetworkItem } from "../lib/api";
 import { FEED_TTL_MS, feedQueries } from "../lib/feedQueries";
-import { mergeFeedPages, rereadFeed } from "../lib/feedPages";
+import { mergeFeedPages, rereadFeed, rowsOlderThan } from "../lib/feedPages";
 import { useQuery } from "./useCachedQuery";
 
 type More = { key: string; items: GlobalNetworkItem[]; cursor: FeedCursor | null };
@@ -34,6 +34,8 @@ export function useInfiniteFeed(
   const [moreError, setMoreError] = useState<string | null>(null);
   const [rereading, setRereading] = useState(false);
   const inFlight = useRef(false);
+  /** A refresh is replacing the loaded pages: no page may load from the old cursor meanwhile. */
+  const rereadingRef = useRef(false);
   /** Bumped by a new key and by a refresh; a reply from an older generation is dropped. */
   const generation = useRef(0);
 
@@ -41,6 +43,7 @@ export function useInfiniteFeed(
   useEffect(() => {
     generation.current += 1;
     inFlight.current = false;
+    rereadingRef.current = false;
     setLoadingMore(false);
     setRereading(false);
     setMore(null);
@@ -57,7 +60,7 @@ export function useInfiniteFeed(
   itemsRef.current = items;
 
   const loadMore = useCallback(async () => {
-    if (!key || !coords || !cursor || inFlight.current) return;
+    if (!key || !coords || !cursor || inFlight.current || rereadingRef.current) return;
     const gen = generation.current;
     inFlight.current = true;
     setLoadingMore(true);
@@ -92,16 +95,29 @@ export function useInfiniteFeed(
       return;
     }
     setRereading(true);
+    rereadingRef.current = true;
+    const loaded = itemsRef.current;
+    const oldCursor = extra.cursor;
     void rereadFeed(
       (c, limit) => fetchFeedPage({ lat: coords.lat, lng: coords.lng, scope, cursor: c, limit }),
-      itemsRef.current.length,
+      loaded.length,
     ).then((out) => {
       if (gen !== generation.current) return;
+      rereadingRef.current = false;
       setRereading(false);
       // A failed re-read leaves the list as it was: stale for a moment beats empty.
       if ("error" in out) return;
+      let more = out.more;
+      const fresh = [...out.first.items, ...(out.more?.items ?? [])];
+      const deepest = fresh[fresh.length - 1];
+      // Stopped at its ceiling above where the reader had scrolled: keep the rows below it as they
+      // were (and where the next page starts), so the list doesn't shrink under them.
+      if (out.more?.cursor && deepest && loaded.length > fresh.length) {
+        const tail = rowsOlderThan(loaded, deepest);
+        if (tail.length > 0) more = { items: [...out.more.items, ...tail], cursor: oldCursor };
+      }
       setFirst(() => out.first);
-      setMore(out.more ? { key, items: out.more.items, cursor: out.more.cursor } : null);
+      setMore(more ? { key, items: more.items, cursor: more.cursor } : null);
     });
   }, [key, coords, scope, extra, refetchFirst, setFirst]);
 

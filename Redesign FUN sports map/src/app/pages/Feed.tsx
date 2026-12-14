@@ -405,6 +405,11 @@ export default function Feed() {
   const savesNow = saves.owner === userId ? saves.map : NO_SAVES;
   /** One request per bookmark at a time: a second tap waits for the first to settle. */
   const savingRef = useRef<Set<string>>(new Set());
+  /** Who is on screen now: a reply that lands after another account signs in here is not theirs. */
+  const viewerRef = useRef(userId);
+  useEffect(() => {
+    viewerRef.current = userId;
+  }, [userId]);
   const toggleSave = useCallback(
     async (kind: "media" | "game", id: string, current: boolean) => {
       const owner = userId;
@@ -413,18 +418,21 @@ export default function Feed() {
       if (savingRef.current.has(lock)) return;
       savingRef.current.add(lock);
       const put = (value: boolean) =>
-        setSaves((s) => ({ owner, map: { ...(s.owner === owner ? s.map : {}), [key]: value } }));
+        setSaves((s) =>
+          viewerRef.current !== owner ? s : { owner, map: { ...(s.owner === owner ? s.map : {}), [key]: value } },
+        );
       put(!current);
       // The state asked for, not a flip: a retry after a lost reply can't undo it.
       const { saved, error } = await setFeedSave(kind, id, !current);
       savingRef.current.delete(lock);
+      const stillHere = viewerRef.current === owner;
       if (error) {
         put(current);
-        toast.error("Couldn't save that", { description: error.message });
+        if (stillHere) toast.error("Couldn't save that", { description: error.message });
         return;
       }
       put(Boolean(saved));
-      if (saved) toast.success("Saved", { description: "It's in Saved, in the menu.", id: "feed-save" });
+      if (saved && stillHere) toast.success("Saved", { description: "It's in Saved, in the menu.", id: "feed-save" });
     },
     [userId],
   );
