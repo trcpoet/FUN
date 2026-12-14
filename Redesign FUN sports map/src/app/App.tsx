@@ -78,7 +78,8 @@ import { sportEmoji } from "../lib/sportVisuals";
 import type { GameRow, MapNoteRow } from "../lib/supabase";
 import { filterGamesVisibleOnMap, isGameInLiveWindow } from "../lib/mapGameTimer";
 import { useStableItems } from "../lib/stableItems";
-import { gameMatchesFilters, countMatchingGames, deriveDefaultFiltersFromProfile, gameVisibleToViewer } from "./lib/gameFilters";
+import { gameMatchesFilters, countMatchingGames, deriveDefaultFiltersFromProfile, gameVisibleToViewer, parseRequirements } from "./lib/gameFilters";
+import { SAME_GENDER_MATCH_TYPE } from "../lib/gamePreferenceOptions";
 import { readLocationVisibility, writeLocationVisibility, type LocationVisibilityMode } from "../lib/locationVisibility";
 import { readFollowedIds, writeFollowedIds } from "../lib/localFollows";
 import { profileAuthPath, returnToForGame, returnToForNote, returnToForVenue } from "../lib/guestAccess";
@@ -1243,9 +1244,15 @@ export default function App() {
     if (!pinnedGameId) return null;
     const g = games.find((x) => x.id === pinnedGameId);
     if (!g || !gameVisibleToViewer(g, currentUserId, followedIds)) return null;
+    // The preferences are bypassed; the rule isn't — a "Same gender" game needs a gender on file.
+    if (parseRequirements(g.requirements).matchType === SAME_GENDER_MATCH_TYPE && viewerGender == null) return null;
     return filterGamesVisibleOnMap([g], Date.now()).length > 0 ? g : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pinnedGameId, games, currentUserId, followedIds, mapMinuteEpoch]);
+  }, [pinnedGameId, games, currentUserId, followedIds, viewerGender, mapMinuteEpoch]);
+  // A pin is one viewer's: a sign-out or another account starts without it.
+  useEffect(() => {
+    setPinnedGameId(null);
+  }, [currentUserId]);
 
   const mapGames = useStableItems(
     useMemo(() => {

@@ -145,6 +145,8 @@ export default function PopularVenues() {
   // the server didn't filter; show only what this viewer may discover.
   const following = useQuery(userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
   const followedIds = following.data ?? NO_FOLLOWS;
+  /** Who you follow couldn't be read: friends-only games stay hidden (fail closed), and we say so. */
+  const followingFailed = userId != null && following.error != null && following.data === undefined;
   const games = useMemo(
     () => (gamesCurrent ? gameRead.games.filter((g) => gameVisibleToViewer(g, userId, followedIds)) : NO_GAMES),
     [gamesCurrent, gameRead, userId, followedIds],
@@ -339,6 +341,7 @@ export default function PopularVenues() {
   useEffect(() => {
     if (!userId) return;
     const viewer = userId;
+    const version = savedVersionRef.current;
     let cancelled = false;
     let timer: number | undefined;
     const again = () => {
@@ -347,6 +350,8 @@ export default function PopularVenues() {
     void fetchMySavedVenues(500).then(({ data, error }) => {
       if (cancelled) return;
       if (!error) {
+        // A bookmark changed while this read was out: what's on screen is newer — keep it.
+        if (savedVersionRef.current !== version && saved?.viewer === viewer) return;
         setSaved({ viewer, ids: new Set(data.map((r) => r.venue_id)) });
         return;
       }
@@ -363,6 +368,8 @@ export default function PopularVenues() {
 
   /** Toggles in flight, by account and venue: one at a time per bookmark. */
   const savingRef = useRef<Set<string>>(new Set());
+  /** Bumped by every toggle: a list read that overlapped one is older than what's on screen. */
+  const savedVersionRef = useRef(0);
   const toggleSave = useCallback(
     async (venueId: string) => {
       const viewer = userId;
@@ -370,6 +377,7 @@ export default function PopularVenues() {
       const key = `${viewer}:${venueId}`;
       if (savingRef.current.has(key)) return;
       savingRef.current.add(key);
+      savedVersionRef.current += 1;
       // Only this account's list changes, and only while it is still the one on screen.
       const update = (fn: (ids: Set<string>) => void) =>
         setSaved((prev) => {
@@ -529,7 +537,12 @@ export default function PopularVenues() {
           loading={!gamesCurrent && !gamesFailed}
           failed={gamesFailed && gameCount === 0}
           refreshing={gamesLoading}
-          onRetry={() => setGamesRetry((n) => n + 1)}
+          onRetry={() => {
+            setGamesRetry((n) => n + 1);
+            if (followingFailed) following.refetch();
+          }}
+          followingFailed={followingFailed}
+          onRetryFollowing={following.refetch}
           onOpen={openGame}
         />
       ) : unavailable ? (
@@ -720,6 +733,8 @@ function GamesView({
   failed,
   refreshing,
   onRetry,
+  followingFailed = false,
+  onRetryFollowing,
   onOpen,
 }: {
   live: GameRow[];
@@ -731,8 +746,21 @@ function GamesView({
   failed: boolean;
   refreshing: boolean;
   onRetry: () => void;
+  /** Who you follow couldn't be read, so friends-only games are hidden for now. */
+  followingFailed?: boolean;
+  onRetryFollowing?: () => void;
   onOpen: (game: GameRow) => void;
 }) {
+  const followingNotice = followingFailed ? (
+    <p className="rounded-xl bg-white/[0.04] px-4 py-3 text-sm text-slate-300">
+      Couldn&apos;t check who you follow, so games only friends can see are hidden for now.{" "}
+      {onRetryFollowing ? (
+        <button type="button" onClick={onRetryFollowing} className="font-semibold text-primary hover:underline">
+          Try again
+        </button>
+      ) : null}
+    </p>
+  ) : null;
   if (failed) {
     return (
       <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
@@ -761,9 +789,12 @@ function GamesView({
   }
   if (live.length === 0 && upcoming.length === 0) {
     return (
+      <div className="space-y-4">
+      {followingNotice}
       <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
         <p className="text-sm font-bold text-slate-200">No games around here yet</p>
         <p className="mt-1 text-sm text-slate-400">Host one from the map and the players nearby will see it.</p>
+      </div>
       </div>
     );
   }
@@ -778,6 +809,7 @@ function GamesView({
   );
   return (
     <div className="space-y-16">
+      {followingNotice}
       {live.length > 0 ? (
         <EventGridSection id="games-live-heading" title="Live now" icon={<Radio className="size-5 text-alert" />} count={live.length}>
           {grid(live)}
