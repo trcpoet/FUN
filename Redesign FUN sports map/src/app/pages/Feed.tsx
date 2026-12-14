@@ -57,6 +57,7 @@ import LightRays from "../components/feed/LightRays";
 import { SuggestedGamesShelf } from "../components/feed/SuggestedGamesShelf";
 import { LocalNewsSection } from "../components/feed/LocalNewsSection";
 import { glassMessengerPage } from "../styles/glass";
+import { PageMapButton, PageMenuButton } from "../components/hud/PageHud";
 import { useAuth } from "../contexts/AuthContext";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
 import { friendlyRpcError } from "../../lib/rpcErrors";
@@ -525,14 +526,7 @@ export default function Feed() {
         <div className="relative z-10 mx-auto max-w-2xl w-full px-4 pt-6 pb-4">
           <div className="flex items-center justify-between gap-4 mb-6">
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => navigate("/")}
-                className="flex size-10 items-center justify-center rounded-2xl bg-white/[0.03] border border-white/5 text-primary transition-all hover:bg-primary hover:text-primary-foreground hover:scale-110 active:scale-95"
-                aria-label="Back to map"
-              >
-                <Globe className="size-5" />
-              </button>
+              <PageMapButton />
               <div>
                 <h1 className="text-2xl font-black italic tracking-tighter uppercase text-white leading-none">
                   Discovery
@@ -583,6 +577,7 @@ export default function Feed() {
                   </span>
                 )}
               </button>
+              <PageMenuButton />
             </div>
           </div>
 

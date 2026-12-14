@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { ArrowLeft, MapPin } from "lucide-react";
 import { cn } from "../ui/utils";
 import { glassMessengerPage } from "../../styles/glass";
+import { PageMenuButton } from "../hud/PageHud";
 
 // The rays are a WebGL canvas (ogl); load them after the page itself.
 const LightRays = lazy(() => import("../feed/LightRays"));
@@ -60,6 +61,7 @@ export function EventPageShell({
               Near {placeLabel ?? "you"}
             </p>
           </div>
+          <PageMenuButton />
         </div>
         {toolbar ? <div className="mx-auto max-w-6xl px-4 pb-3 sm:px-6">{toolbar}</div> : null}
       </header>

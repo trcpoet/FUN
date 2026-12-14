@@ -12,6 +12,16 @@ const MapboxMap = React.lazy(() =>
 );
 import { TopNavigation } from "./components/TopUI";
 import { BottomCarousel } from "./components/BottomCarousel";
+import { HudOrb } from "./components/hud/HudOrb";
+import { PlayerBadge } from "./components/hud/PlayerBadge";
+import { NearbyTracker } from "./components/hud/NearbyTracker";
+import { LazyGameMenu, preloadGameMenu } from "./components/hud/LazyGameMenu";
+import { useHudNavigation } from "./components/hud/useHudNavigation";
+import type { HudItemId } from "./components/hud/hudNav";
+import { summarizeNearby } from "./lib/nearbyTracker";
+import { venueSelectionFromProperties } from "./lib/venueSelection";
+import type { SportsVenueGeoJSON } from "./lib/sportsVenueTypes";
+import { useShopCartCount } from "../hooks/useShopCart";
 import { SuggestedGamePrompt } from "./components/SuggestedGamePrompt";
 const GameMessengerSheet = React.lazy(() =>
   import("./components/GameMessengerSheet").then((m) => ({ default: m.GameMessengerSheet }))
@@ -263,6 +273,7 @@ export default function App() {
   const {
     avatarId,
     avatarUrl,
+    displayName,
     athleteProfile,
     gender: viewerGender,
   } = useMyProfile();
@@ -1151,6 +1162,81 @@ export default function App() {
     return list;
   }, [mapCountableGames, sportFocus]);
 
+  // ---- The game HUD: the Orb's menu, the Nearby tracker, the player badge ----
+  // The tracker reads what the map already drew — its venues and its game pins — so it costs
+  // no request and can never list a court the map doesn't show.
+  const [venueFc, setVenueFc] = useState<SportsVenueGeoJSON | null>(null);
+  const [nearbyOpen, setNearbyOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const orbRef = useRef<HTMLButtonElement | null>(null);
+  const bagCount = useShopCartCount();
+  const nearby = useMemo(
+    () => summarizeNearby(venueFc, displayGames, { lat: gamesFetchLat, lng: gamesFetchLng }, Date.now()),
+    // The minute tick: "live" and "soon" move with the clock, not only with new data.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [venueFc, displayGames, gamesFetchLat, gamesFetchLng, mapMinuteEpoch],
+  );
+
+  const openMessenger = useCallback(() => {
+    if (!currentUserId) {
+      setSignInGate("chat");
+      return;
+    }
+    setMessengerFocus(null);
+    setMessagesOpen(true);
+  }, [currentUserId]);
+
+  const onHudGate = useCallback((action: SignInGateAction, returnTo: string) => {
+    setSignInGateReturnTo(returnTo);
+    setSignInGate(action);
+  }, []);
+  const openNearby = useCallback(() => setNearbyOpen(true), []);
+  const onHudSelect = useHudNavigation({
+    surface: "map",
+    isGuest: !currentUserId,
+    onGate: onHudGate,
+    onOpenNearby: openNearby,
+    onOpenMessages: openMessenger,
+  });
+  const onHudIntent = useCallback(
+    (id: HudItemId) => {
+      if (id === "shop") prefetchChunk(prefetchShopScreen);
+      else if (id === "feed" && currentUserId) prefetchChunk(prefetchFeed);
+    },
+    [prefetchShopScreen, prefetchFeed, currentUserId],
+  );
+
+  /** A tracker row: fly there and open the venue's panel, exactly as tapping its pin does. */
+  const openVenueFromTracker = useCallback(
+    (venueId: string) => {
+      const f = venueFc?.features.find((x) => x.properties.id === venueId);
+      if (!f) return;
+      const center = { lat: f.geometry.coordinates[1]!, lng: f.geometry.coordinates[0]! };
+      handleCenterOnCoords(center);
+      setSelectedVenue(venueSelectionFromProperties(f.properties, center));
+    },
+    // handleCenterOnCoords only touches a ref and a setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [venueFc],
+  );
+
+  // From another page's menu: `/?nearby=1` opens the tracker, `/?inbox=1` the messenger.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const wantsNearby = params.has("nearby");
+    const wantsInbox = params.has("inbox");
+    if (!wantsNearby && !wantsInbox) return;
+    if (wantsInbox && authLoading) return;
+    params.delete("nearby");
+    params.delete("inbox");
+    navigate(
+      { pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" },
+      { replace: true },
+    );
+    if (wantsNearby) setNearbyOpen(true);
+    if (wantsInbox) openMessenger();
+  }, [location.pathname, location.search, authLoading, navigate, openMessenger]);
+
   // Live preview for the FiltersModal footer — uses the draft, not appliedFilters.
   const filtersPreviewCount = useMemo(
     () => countMatchingGames(filterGamesVisibleOnMap(games, Date.now()), filtersDraft, viewerGender),
@@ -1334,6 +1420,7 @@ export default function App() {
           venuesCenter={mapSearchLocation}
           mapSearchEpoch={mapSearchEpoch}
           onVenuesFetchLoadingChange={handleVenuesFetchLoading}
+          onVenuesChange={setVenueFc}
           venueSportsFilter={venueSportsFilter}
           venueFetchEnabled={venueIntentReady}
           venueSearchRadiusKm={appliedFilters.venueRadiusKm}
@@ -1381,15 +1468,7 @@ export default function App() {
           setFilterApplySync(true);
           filterApplyStartedAtRef.current = Date.now();
         }}
-        onOpenMessages={() => {
-          if (!currentUserId) {
-            setSignInGate("chat");
-            return;
-          }
-          setMessengerFocus(null);
-          setMessagesOpen(true);
-        }}
-        onGuestGate={(action) => setSignInGate(action)}
+        onOpenMessages={openMessenger}
         satelliteOn={satelliteOn}
         onToggleSatellite={() => setSatelliteOn((v) => !v)}
         notifications={notifications}
@@ -1399,12 +1478,6 @@ export default function App() {
         onOpenNotifications={() => navigate("/feed?tab=notifications")}
         locationVisibility={locationVisibility}
         onLocationVisibilityChange={applyVisibilityMode}
-        onOpenProfile={() => navigate("/profile")}
-        onProfilePrefetch={prefetchAccountScreen}
-        onAccountPrefetch={prefetchAccountScreen}
-        onFeedPrefetch={prefetchFeed}
-        userAvatarUrl={avatarUrl ?? null}
-        favoriteSport={favoriteSport}
         mapSearch={{
           query: searchQuery,
           onQueryChange: setSearchQuery,
@@ -1473,7 +1546,41 @@ export default function App() {
           currentUserId={currentUserId}
           liveNowOpen={liveNowOpen}
           mapMinuteEpoch={mapMinuteEpoch}
-          onShopPrefetch={prefetchShopScreen}
+          hud={
+            // Three columns so the Orb stays centred whatever the corners hold.
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
+              <div className="flex justify-start">
+                <PlayerBadge
+                  avatarUrl={avatarUrl ?? null}
+                  favoriteSport={favoriteSport}
+                  isGuest={!currentUserId}
+                  onOpenProfile={() => navigate("/profile")}
+                  onPrefetch={prefetchAccountScreen}
+                  onAccountPrefetch={prefetchAccountScreen}
+                />
+              </div>
+              <HudOrb
+                ref={orbRef}
+                bagCount={bagCount}
+                messagesUnread={messagesUnreadCount}
+                open={menuOpen}
+                onOpen={() => setMenuOpen(true)}
+                onIntent={() => prefetchChunk(preloadGameMenu)}
+              />
+              <div className="flex justify-end">
+                <NearbyTracker
+                  summary={nearby}
+                  open={nearbyOpen}
+                  onOpenChange={setNearbyOpen}
+                  // Until the map has drawn its first venues, the list is still coming, not empty.
+                  loading={venuesFetchLoading || venueFc == null}
+                  onOpenVenue={openVenueFromTracker}
+                  onOpenGame={handleOpenGameFromCard}
+                  onSeeAll={currentUserId ? () => navigate("/feed/venues") : undefined}
+                />
+              </div>
+            </div>
+          }
         />
       </div>
 
@@ -1665,6 +1772,23 @@ export default function App() {
       />
       ) : null}
       </AnimatePresence>
+
+      <LazyGameMenu
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        isGuest={!currentUserId}
+        player={{ name: displayName, avatarUrl: avatarUrl ?? null, favoriteSport }}
+        counts={{
+          bag: bagCount,
+          messages: messagesUnreadCount,
+          alerts: notifications.filter((n) => !n.is_read).length,
+          nearbyLive: nearby.liveCount,
+        }}
+        onSelect={onHudSelect}
+        onIntent={onHudIntent}
+        onOpenProfile={() => navigate("/profile")}
+        returnFocusRef={orbRef}
+      />
 
       <SignInGate
         action={signInGate}

@@ -324,6 +324,8 @@ type MapboxMapProps = {
   centerOnUserTrigger?: number;
   /** True while OpenStreetMap (Overpass) venue fetch is in progress. */
   onVenuesFetchLoadingChange?: (loading: boolean) => void;
+  /** The venues the map just drew (after the court filter), for the HUD's Nearby tracker. */
+  onVenuesChange?: (venues: SportsVenueGeoJSON) => void;
   /** Incremented every minute so game pin labels refresh (countdown / expiry). */
   mapMinuteEpoch?: number;
   /** When true, skip starting venue Overpass/DB fetches (e.g. messenger open) so chat APIs get bandwidth. */
@@ -376,6 +378,7 @@ export function MapboxMap(props: MapboxMapProps) {
     onEditGame,
     centerOnUserTrigger,
     onVenuesFetchLoadingChange,
+    onVenuesChange,
     mapMinuteEpoch = 0,
     pauseVenueFetch = false,
     venueFetchEnabled = true,
@@ -537,6 +540,8 @@ export function MapboxMap(props: MapboxMapProps) {
   const lastWipedSearchEpochRef = useRef(0);
   const onVenuesFetchLoadingChangeRef = useRef(onVenuesFetchLoadingChange);
   onVenuesFetchLoadingChangeRef.current = onVenuesFetchLoadingChange;
+  const onVenuesChangeRef = useRef(onVenuesChange);
+  onVenuesChangeRef.current = onVenuesChange;
 
   gamesRef.current = games;
   notesRef.current = notes;
@@ -3123,6 +3128,7 @@ export function MapboxMap(props: MapboxMapProps) {
         // bumped so the note↔venue matching memo re-runs against the new venue list.
         venueEnrichedRef.current = enriched;
         setVenuePointsEpoch((e) => e + 1);
+        onVenuesChangeRef.current?.(enriched);
 
         const beforeGames = mapInstance.getLayer(L_GAME_CLUSTERS) ? L_GAME_CLUSTERS : undefined;
         const pointFilter: import("mapbox-gl").Expression = ["!", ["has", "point_count"]];

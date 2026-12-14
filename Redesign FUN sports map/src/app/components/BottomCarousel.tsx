@@ -1,20 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence, useReducedMotion } from "motion/react";
-import {
-  Flame,
-  MapPin,
-  ChevronRight,
-  Settings,
-  Clock,
-  ShoppingBag,
-  Dumbbell,
-} from "lucide-react";
-import { toast } from "sonner";
+import React from "react";
+import { motion } from "motion/react";
+import { Flame, MapPin, ChevronRight, Clock } from "lucide-react";
 import { format } from "date-fns";
 import { cn } from "./ui/utils";
-import { useNavigate } from "react-router";
-import { useShopCartCount } from "../../hooks/useShopCart";
-import { prefetchChunk } from "../../lib/staleChunk";
 import type { GameRow } from "../../lib/supabase";
 import {
   formatLiveStripCardSummary,
@@ -28,17 +16,6 @@ function formatDistance(km: number): string {
   return `${mi.toFixed(1)} mi away`;
 }
 
-/**
- * The pillars, around the Map button: Shop, Workouts, Settings. Feed, alerts and chat
- * live in the map's top controls, so they are not repeated here.
- */
-const NAV_ITEMS = [
-  { id: "map", label: "Map", Icon: MapPin, active: true },
-  { id: "shop", label: "Shop", Icon: ShoppingBag, active: false },
-  { id: "workouts", label: "Workouts", Icon: Dumbbell, active: false },
-  { id: "settings", label: "Settings", Icon: Settings, active: false },
-];
-
 export type BottomCarouselProps = {
   games: GameRow[];
   selectedGame: GameRow | null;
@@ -51,8 +28,8 @@ export type BottomCarouselProps = {
   liveNowOpen?: boolean;
   /** Bumps when the clock minute changes so “Starts in X min” stays fresh. */
   mapMinuteEpoch?: number;
-  /** Warm the shop (chunk + storefront data) when the pointer reaches its item. */
-  onShopPrefetch?: () => Promise<unknown>;
+  /** The bottom HUD row, rendered under the Live Now strip. */
+  hud?: React.ReactNode;
 };
 
 const BADGE_TONE_CLASS: Record<LiveStripBadgeTone, string> = {
@@ -70,61 +47,12 @@ export const BottomCarousel = ({
   currentUserId = null,
   liveNowOpen = false,
   mapMinuteEpoch = 0,
-  onShopPrefetch,
+  hud,
 }: BottomCarouselProps) => {
   void mapMinuteEpoch;
   const liveNowMs = Date.now();
-  const navigate = useNavigate();
-  const bagCount = useShopCartCount();
-  const [radialMenuOpen, setRadialMenuOpen] = useState(false);
-  const radialRef = useRef<HTMLDivElement | null>(null);
-  const reduceMotion = useReducedMotion();
-
-  // Dismiss without capturing input. A full-screen backdrop would swallow every
-  // pointer gesture and freeze the map underneath; listening on the document
-  // instead lets the same drag both close the menu and pan the map.
-  useEffect(() => {
-    if (!radialMenuOpen) return;
-
-    const onPointerDown = (e: PointerEvent) => {
-      if (radialRef.current?.contains(e.target as Node)) return;
-      setRadialMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setRadialMenuOpen(false);
-    };
-
-    document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, { capture: true });
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [radialMenuOpen]);
-
-  const handleNav = (id: string) => {
-    setRadialMenuOpen(false);
-    if (id === "workouts") {
-      // The tracker's page is the next pillar; until it exists, say so rather than
-      // open an empty screen.
-      toast("Workout tracker is coming soon", {
-        id: "workouts-soon",
-        description: "Log workouts, track your PRs and see your training week — right next to the map.",
-      });
-      return;
-    }
-    if (id === "settings") {
-      navigate("/profile?settings=1");
-      return;
-    }
-    if (id === "shop") {
-      navigate("/shop");
-      return;
-    }
-  };
-
   return (
-    <div className="absolute bottom-0 left-0 right-0 z-40 pb-6 pt-12 bg-gradient-to-t from-background via-background/80 to-transparent pointer-events-none flex flex-col justify-end">
+    <div className="absolute bottom-0 left-0 right-0 z-40 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-12 bg-gradient-to-t from-background via-background/80 to-transparent pointer-events-none flex flex-col justify-end">
       {/* Live Now carousel: only when Live Now button is pressed */}
       {liveNowOpen && (
         <>
@@ -258,116 +186,8 @@ export const BottomCarousel = ({
         </>
       )}
 
-      {/* Circular nav, on every screen size — the center Map button fans the pillars out
-          above it. pointer-events stay off the full-width row and the 112px cluster box —
-          only the actual controls take input, so the map is draggable right up to the
-          edge of each button. */}
-      <div className="flex justify-center mt-4 mb-4 pointer-events-none relative z-[50]">
-          <div className="pointer-events-none relative w-28 h-28" ref={radialRef}>
-            {/* Legibility scrim behind the cluster only — never intercepts pointers,
-                so the map keeps every pan/pinch gesture while the menu is open. */}
-            <AnimatePresence>
-              {radialMenuOpen && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.85 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.85 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-36 w-36 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                  style={{
-                    background:
-                      "radial-gradient(circle, rgba(10,15,28,0.72) 0%, rgba(10,15,28,0.45) 45%, transparent 70%)",
-                  }}
-                  aria-hidden
-                />
-              )}
-            </AnimatePresence>
-
-            {/* Center = Map (active); press to open/close radial menu */}
-            <motion.button
-              type="button"
-              className="pointer-events-auto absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-slate-800/95 border-2 border-emerald-500/50 shadow-xl flex items-center justify-center text-emerald-400 hover:border-emerald-500 transition-colors z-10"
-              aria-label={radialMenuOpen ? "Close menu" : "Map"}
-              aria-haspopup="menu"
-              aria-expanded={radialMenuOpen}
-              onClick={() => setRadialMenuOpen((v) => !v)}
-              whileTap={{ scale: 0.95 }}
-            >
-              <MapPin className="w-6 h-6 drop-shadow-[0_0_6px_rgba(16,185,129,0.6)]" />
-            </motion.button>
-
-            {/* Satellite items: hidden until center is pressed; wrapper handles position so motion doesn't override translate */}
-            <div
-              className="pointer-events-none absolute inset-0"
-              role="menu"
-              aria-label="Navigation"
-              aria-hidden={!radialMenuOpen}
-            >
-            <AnimatePresence>
-              {radialMenuOpen &&
-                NAV_ITEMS.filter((i) => i.id !== "map").map(({ id, label, Icon }, i, satellites) => {
-                  // A fan over the top of the button — it sits at the bottom of the screen,
-                  // so nothing should open downward. Up to four items share a 120–160° arc;
-                  // at r=64 each 44px item clears the 56px Map button by 14px and its
-                  // neighbour by 20px, so a thumb can't catch two at once.
-                  const spread = satellites.length <= 3 ? 120 : 160;
-                  const angle =
-                    satellites.length === 1 ? -90 : -90 - spread / 2 + (i * spread) / (satellites.length - 1);
-                  const r = 64;
-                  const isShop = id === "shop";
-                  const itemLabel = isShop && bagCount > 0 ? `${label}, ${bagCount} in your bag` : label;
-                  const x = Math.cos((angle * Math.PI) / 180) * r;
-                  const y = Math.sin((angle * Math.PI) / 180) * r;
-                  return (
-                    <div
-                      key={id}
-                      className="pointer-events-auto absolute w-11 h-11 flex items-center justify-center z-10"
-                      role="none"
-                      style={{
-                        left: `calc(50% + ${x}px)`,
-                        top: `calc(50% + ${y}px)`,
-                        transform: "translate(-50%, -50%)",
-                      }}
-                    >
-                      <motion.button
-                        type="button"
-                        role="menuitem"
-                        initial={reduceMotion ? false : { scale: 0, opacity: 0 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        exit={reduceMotion ? { opacity: 0 } : { scale: 0, opacity: 0 }}
-                        transition={
-                          reduceMotion
-                            ? { duration: 0.12 }
-                            : {
-                                type: "spring",
-                                stiffness: 400,
-                                damping: 24,
-                                delay: 0.03 * i,
-                              }
-                        }
-                        className="relative w-11 h-11 rounded-full bg-slate-800/95 border border-slate-600 shadow-lg flex items-center justify-center text-slate-300 hover:text-emerald-400 hover:border-emerald-500/50 transition-colors"
-                        title={label}
-                        aria-label={itemLabel}
-                        onPointerEnter={isShop && onShopPrefetch ? () => prefetchChunk(onShopPrefetch) : undefined}
-                        onClick={() => handleNav(id)}
-                      >
-                        <Icon className="w-5 h-5" aria-hidden />
-                        {isShop && bagCount > 0 ? (
-                          <span
-                            aria-hidden
-                            className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-background bg-primary px-1 text-[10px] font-bold text-primary-foreground"
-                          >
-                            {bagCount > 9 ? "9+" : bagCount}
-                          </span>
-                        ) : null}
-                      </motion.button>
-                    </div>
-                  );
-                })}
-            </AnimatePresence>
-            </div>
-          </div>
-      </div>
+      {/* The HUD row — player badge, Orb, Nearby tracker — sits under the strip. */}
+      {hud ? <div className="mt-3 px-4">{hud}</div> : null}
     </div>
   );
 };
