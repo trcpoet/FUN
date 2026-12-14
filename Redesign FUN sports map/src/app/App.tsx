@@ -17,7 +17,7 @@ import { PlayerBadge } from "./components/hud/PlayerBadge";
 import { NearbyTracker } from "./components/hud/NearbyTracker";
 import { LazyGameMenu, preloadGameMenu } from "./components/hud/LazyGameMenu";
 import { useHudNavigation } from "./components/hud/useHudNavigation";
-import type { HudItemId } from "./components/hud/hudNav";
+import { MAP_INBOX_PATH, type HudItemId } from "./components/hud/hudNav";
 import { summarizeNearby } from "./lib/nearbyTracker";
 import { venueSelectionFromProperties } from "./lib/venueSelection";
 import type { SportsVenueGeoJSON } from "./lib/sportsVenueTypes";
@@ -339,7 +339,9 @@ export default function App() {
   const location = useLocation();
   const navigationType = useNavigationType();
   const { notifications, markRead } = useNotifications({ enabled: secondaryReady });
-  const messagesUnreadCount = useUnread().total;
+  const unreadTotal = useUnread().total;
+  // Counts belong to an account: a guest (or a sign-out mid-refresh) never shows one.
+  const messagesUnreadCount = currentUserId ? unreadTotal : 0;
   const [locationVisibility, setLocationVisibility] = useState<LocationVisibilityMode>(() => readLocationVisibility());
   // DB-backed follows (seeded from any legacy localStorage set for instant first paint).
   const [followedIds, setFollowedIds] = useState<Set<string>>(() => readFollowedIds());
@@ -1162,6 +1164,49 @@ export default function App() {
     return list;
   }, [mapCountableGames, sportFocus]);
 
+
+  // Live preview for the FiltersModal footer — uses the draft, not appliedFilters.
+  const filtersPreviewCount = useMemo(
+    () => countMatchingGames(filterGamesVisibleOnMap(games, Date.now()), filtersDraft, viewerGender),
+    [games, filtersDraft, mapMinuteEpoch, viewerGender]
+  );
+
+  // Surface hard errors (location / DB) as brief transient toasts instead of persistent map banners.
+  useEffect(() => {
+    if (locationError && userCoords == null) {
+      toast("Location unavailable — using a default spot. Allow location for accurate nearby games.");
+    }
+  }, [locationError, userCoords]);
+
+  useEffect(() => {
+    if (!gamesError) return;
+    // A permission error here means get_games_nearby isn't granted to the caller's
+    // role — not a "database setup" problem the user can act on. Keep the console
+    // hint for devs, show the user something calm and accurate.
+    if (isPermissionDenied({ message: gamesError })) {
+      console.warn("[FUN] get_games_nearby permission denied — is anon/authenticated EXECUTE granted?", gamesError);
+      toast.error("Couldn't load nearby games right now. Please try again shortly.");
+    } else {
+      toast.error("Couldn't load games. Check your connection, then refresh.");
+    }
+  }, [gamesError]);
+
+  const liveStripGames = useMemo(() => {
+    const now = Date.now();
+    return displayGames.filter((g) => isGameInLiveWindow(g, now));
+  }, [displayGames, mapMinuteEpoch]);
+
+  // Stable identity while the contents are unchanged. Every list above is
+  // re-derived on the 60s tick, and this array is a dependency of MapboxMap's
+  // marker effects — so without this, a minute passing rebuilt every DOM marker
+  // and its React root to redraw exactly what was already on screen.
+  const mapGames = useStableItems(
+    useMemo(
+      () => (liveNowOpen ? liveStripGames : displayGames),
+      [liveNowOpen, liveStripGames, displayGames]
+    )
+  );
+
   // ---- The game HUD: the Orb's menu, the Nearby tracker, the player badge ----
   // The tracker reads what the map already drew — its venues and its game pins — so it costs
   // no request and can never list a court the map doesn't show.
@@ -1170,26 +1215,29 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const orbRef = useRef<HTMLButtonElement | null>(null);
   const bagCount = useShopCartCount();
+  // The same games the map draws (`mapGames`: only the live window while Live is on), so a row
+  // in the tracker is always a pin the map can open.
   const nearby = useMemo(
-    () => summarizeNearby(venueFc, displayGames, { lat: gamesFetchLat, lng: gamesFetchLng }, Date.now()),
+    () => summarizeNearby(venueFc, mapGames, { lat: gamesFetchLat, lng: gamesFetchLng }, Date.now()),
     // The minute tick: "live" and "soon" move with the clock, not only with new data.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [venueFc, displayGames, gamesFetchLat, gamesFetchLng, mapMinuteEpoch],
+    [venueFc, mapGames, gamesFetchLat, gamesFetchLng, mapMinuteEpoch],
   );
-
-  const openMessenger = useCallback(() => {
-    if (!currentUserId) {
-      setSignInGate("chat");
-      return;
-    }
-    setMessengerFocus(null);
-    setMessagesOpen(true);
-  }, [currentUserId]);
 
   const onHudGate = useCallback((action: SignInGateAction, returnTo: string) => {
     setSignInGateReturnTo(returnTo);
     setSignInGate(action);
   }, []);
+
+  /** Messages, from the top bar, the menu or `/?inbox=1`: a guest signs in and lands in the inbox. */
+  const openMessenger = useCallback(() => {
+    if (!currentUserId) {
+      onHudGate("chat", MAP_INBOX_PATH);
+      return;
+    }
+    setMessengerFocus(null);
+    setMessagesOpen(true);
+  }, [currentUserId, onHudGate]);
   const openNearby = useCallback(() => setNearbyOpen(true), []);
   const onHudSelect = useHudNavigation({
     surface: "map",
@@ -1236,48 +1284,6 @@ export default function App() {
     if (wantsNearby) setNearbyOpen(true);
     if (wantsInbox) openMessenger();
   }, [location.pathname, location.search, authLoading, navigate, openMessenger]);
-
-  // Live preview for the FiltersModal footer — uses the draft, not appliedFilters.
-  const filtersPreviewCount = useMemo(
-    () => countMatchingGames(filterGamesVisibleOnMap(games, Date.now()), filtersDraft, viewerGender),
-    [games, filtersDraft, mapMinuteEpoch, viewerGender]
-  );
-
-  // Surface hard errors (location / DB) as brief transient toasts instead of persistent map banners.
-  useEffect(() => {
-    if (locationError && userCoords == null) {
-      toast("Location unavailable — using a default spot. Allow location for accurate nearby games.");
-    }
-  }, [locationError, userCoords]);
-
-  useEffect(() => {
-    if (!gamesError) return;
-    // A permission error here means get_games_nearby isn't granted to the caller's
-    // role — not a "database setup" problem the user can act on. Keep the console
-    // hint for devs, show the user something calm and accurate.
-    if (isPermissionDenied({ message: gamesError })) {
-      console.warn("[FUN] get_games_nearby permission denied — is anon/authenticated EXECUTE granted?", gamesError);
-      toast.error("Couldn't load nearby games right now. Please try again shortly.");
-    } else {
-      toast.error("Couldn't load games. Check your connection, then refresh.");
-    }
-  }, [gamesError]);
-
-  const liveStripGames = useMemo(() => {
-    const now = Date.now();
-    return displayGames.filter((g) => isGameInLiveWindow(g, now));
-  }, [displayGames, mapMinuteEpoch]);
-
-  // Stable identity while the contents are unchanged. Every list above is
-  // re-derived on the 60s tick, and this array is a dependency of MapboxMap's
-  // marker effects — so without this, a minute passing rebuilt every DOM marker
-  // and its React root to redraw exactly what was already on screen.
-  const mapGames = useStableItems(
-    useMemo(
-      () => (liveNowOpen ? liveStripGames : displayGames),
-      [liveNowOpen, liveStripGames, displayGames]
-    )
-  );
 
   // Venue layer follows ONLY the dedicated venue sport menu — NOT the game sport
   // filter. Coupling them hid parks + other-sport pitches whenever a game filter
