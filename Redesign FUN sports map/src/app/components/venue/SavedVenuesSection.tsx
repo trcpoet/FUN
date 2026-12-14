@@ -75,12 +75,12 @@ export function SavedVenuesSection({ currentUserId, className, heading }: SavedV
           </button>
         </div>
       ) : rows === null ? (
-        <p className="flex items-center gap-2 text-xs text-slate-500">
+        <p className="flex items-center gap-2 text-xs text-slate-400">
           <Loader2 className="size-3.5 animate-spin" aria-hidden />
           Loading your places…
         </p>
       ) : rows.length === 0 ? (
-        <p className="max-w-sm text-sm leading-relaxed text-slate-500">
+        <p className="max-w-sm text-sm leading-relaxed text-slate-400">
           Nothing saved yet. Tap the bookmark on any venue and it will wait here for you.
         </p>
       ) : (
@@ -99,7 +99,7 @@ export function SavedVenuesSection({ currentUserId, className, heading }: SavedV
                   <span className="block truncate text-sm font-semibold text-slate-100">
                     {row.name?.trim() || "Sports venue"}
                   </span>
-                  <span className="block truncate text-[11px] text-slate-500">
+                  <span className="block truncate text-[11px] text-slate-400">
                     {prettyType(row)}
                   </span>
                 </span>
