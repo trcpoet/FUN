@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * Infinite scroll without a library: put the returned ref on an element after the list, and
@@ -8,19 +8,21 @@ import { useEffect, useRef } from "react";
  * Fires once per entry; `enabled = false` (nothing more to load, or a load in flight) stops it.
  * Pass the list's length as `resetKey`: observing again after each page reports the sentinel
  * at once if a short page left it still in view, which an observer alone never would.
+ *
+ * The ref is a callback that keeps the element itself, so a sentinel that is replaced (a tab
+ * switch remounts the list under it) is observed afresh rather than the detached old one.
  */
 export function useLoadMoreSentinel<T extends Element = HTMLDivElement>(
   onMore: () => void,
   enabled: boolean,
   resetKey: unknown = null,
   rootMargin = "600px 0px",
-) {
-  const ref = useRef<T | null>(null);
+): (el: T | null) => void {
+  const [el, setEl] = useState<T | null>(null);
   const onMoreRef = useRef(onMore);
   onMoreRef.current = onMore;
 
   useEffect(() => {
-    const el = ref.current;
     if (!el || !enabled || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(
       (entries) => {
@@ -30,7 +32,7 @@ export function useLoadMoreSentinel<T extends Element = HTMLDivElement>(
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [enabled, rootMargin, resetKey]);
+  }, [el, enabled, rootMargin, resetKey]);
 
-  return ref;
+  return useCallback((node: T | null) => setEl(node), []);
 }

@@ -18,6 +18,7 @@ import { NearbyTracker } from "./components/hud/NearbyTracker";
 import { LazyGameMenu, preloadGameMenu } from "./components/hud/LazyGameMenu";
 import { useHudNavigation } from "./components/hud/useHudNavigation";
 import { MAP_INBOX_PATH, type HudItemId } from "./components/hud/hudNav";
+import { parseNearHint } from "./lib/gameFocusLink";
 import { summarizeNearby } from "./lib/nearbyTracker";
 import { venueSelectionFromProperties } from "./lib/venueSelection";
 import type { SportsVenueGeoJSON } from "./lib/sportsVenueTypes";
@@ -468,10 +469,14 @@ export default function App() {
         focusLookupRef.current = null;
         toast("That game isn't on the map anymore", { description: "It may have ended or been removed." });
         qs.delete("focusGameId");
+        qs.delete("near");
         qs.delete("chat");
         navigate({ pathname: "/", search: qs.toString() ? `?${qs.toString()}` : "" }, { replace: true });
       };
-      void getGameLatLng(gid).then((coords) => {
+      // A link that says where the game is (Nearby's cards) needs no lookup — and a guest can't
+      // make one: `get_game_lat_lng` is for members.
+      const near = parseNearHint(params.get("near"));
+      void (near ? Promise.resolve(near) : getGameLatLng(gid)).then((coords) => {
         if (focusLookupRef.current !== gid) return;
         if (!coords) {
           giveUp();
@@ -519,6 +524,7 @@ export default function App() {
       params.delete("chat");
     }
     params.delete("focusGameId");
+    params.delete("near");
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
   }, [games, nearbyLoading, location.pathname, location.search, navigate]);
 
