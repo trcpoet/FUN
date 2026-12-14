@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, Loader2, MapPin, UserRound, Users } from "lucide-react";
 import { toast } from "sonner";
-import { followUser, getMyFollowState, type SuggestedGameRow } from "../../../lib/api";
+import { followUser, readMyFollowState, type SuggestedGameRow } from "../../../lib/api";
 import { useSharedNow } from "../../../hooks/useSharedNow";
 import { prefetchPublicProfile } from "../../../lib/profileQueries";
 import { sportEmojiFor } from "../../../lib/sportDisplay";
@@ -56,6 +56,9 @@ export function PlayersLikeYou({
   followedIds,
   onOpen,
   layout,
+  noLocation = false,
+  error = null,
+  onRetry,
 }: {
   athletes: SimilarAthleteRow[];
   loading: boolean;
@@ -66,6 +69,11 @@ export function PlayersLikeYou({
   followedIds: ReadonlySet<string> | null;
   onOpen: (profileId: string) => void;
   layout: "rail" | "shelf";
+  /** Location is off: there is no "nearby" to match against. */
+  noLocation?: boolean;
+  /** The match read failed (and nothing is cached): not the same as nobody matching. */
+  error?: string | null;
+  onRetry?: () => void;
 }) {
   const [follow, setFollow] = useState<Record<string, FollowUi>>({});
 
@@ -78,9 +86,14 @@ export function PlayersLikeYou({
       return;
     }
     // "pending" is what a private account's request returns — even when they had already said
-    // yes since this list loaded. The stored relationship decides.
-    const stored = status === "pending" ? await getMyFollowState(id) : status;
-    setFollow((f) => ({ ...f, [id]: stored === "accepted" ? "following" : "requested" }));
+    // yes since this list loaded. The stored relationship decides: accepted is Following, a
+    // request still waiting is Requested, none (declined meanwhile) is Follow again; unreadable
+    // keeps what the request said.
+    const stored = status === "pending" ? ((await readMyFollowState(id)) ?? "pending") : status;
+    setFollow((f) => ({
+      ...f,
+      [id]: stored === "accepted" ? "following" : stored === "pending" ? "requested" : "idle",
+    }));
   };
 
   if (!discoverable) {
@@ -89,7 +102,9 @@ export function PlayersLikeYou({
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/10 text-primary">
           <Users className="size-5" aria-hidden />
         </span>
-        <p className="min-w-0 flex-1 text-sm text-slate-300">See who nearby plays your sports, in your week.</p>
+        <p className="min-w-0 flex-1 text-sm text-slate-300">
+          See who nearby plays your sports, in your week — and let them find you too.
+        </p>
         <button
           type="button"
           onClick={onEnable}
@@ -108,6 +123,21 @@ export function PlayersLikeYou({
           <div key={i} className={cn("animate-pulse rounded-2xl bg-white/[0.05]", layout === "rail" ? "h-12" : "h-40 w-36 shrink-0")} />
         ))}
       </div>
+    );
+  }
+  if (noLocation && athletes.length === 0) {
+    return <p className="text-sm text-slate-400">Turn on location to find players near you.</p>;
+  }
+  if (error && athletes.length === 0) {
+    return (
+      <p className="text-sm text-slate-400">
+        {error}{" "}
+        {onRetry ? (
+          <button type="button" onClick={onRetry} className="font-semibold text-primary hover:underline">
+            Try again
+          </button>
+        ) : null}
+      </p>
     );
   }
   if (athletes.length === 0) {

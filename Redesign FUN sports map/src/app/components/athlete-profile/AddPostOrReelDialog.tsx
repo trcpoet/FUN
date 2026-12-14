@@ -51,6 +51,14 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<FeedPostVisibility>("public");
+  /**
+   * What the feed already has, once the share went through. A retry then only finishes the
+   * profile, with these words and this audience: editing them would leave the feed post saying
+   * one thing and the profile another.
+   */
+  const [published, setPublished] = useState<{ text: string; visibility: FeedPostVisibility } | null>(null);
+  /** Nothing changes while a post is on its way, or after the feed has it. */
+  const locked = saving || published != null;
 
   const [squareCrop, setSquareCrop] = useState(true);
   const [crop, setCrop] = useState({ x: 0, y: 0 });
@@ -86,6 +94,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     setVisibility("public");
     resetCropState();
     progressRef.current = null;
+    setPublished(null);
   }, [open, kind, resetCropState]);
 
   // A new crop is new pixels to upload — unless the post has already gone out with the old ones.
@@ -111,6 +120,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
       setError(null);
       resetCropState();
       progressRef.current = null;
+      setPublished(null);
     }
     onOpenChange(next);
   };
@@ -178,7 +188,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
       }
 
       const { url, path, mediaKind } = progress.uploaded;
-      const text = captionOrTitle.trim();
+      // After a feed share, the profile gets what the feed got.
+      const text = published?.text ?? captionOrTitle.trim();
 
       // Publish to the shared feed (feed_media_posts) with the chosen audience. A failure is
       // said, not logged: the profile entry alone is no evidence the post is on the feed.
@@ -190,6 +201,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
         });
         if (feedErr) throw new Error("Couldn't post it to the feed. Try again — it won't upload twice.");
         progress.shared = true;
+        setPublished({ text, visibility });
       }
 
       try {
@@ -257,6 +269,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
               type="file"
               accept="image/*,video/*"
               className="sr-only"
+              disabled={locked}
               onChange={(e) => {
                 onPickFile(e.target.files);
                 e.target.value = "";
@@ -274,6 +287,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                   </div>
                   <Switch
                     checked={squareCrop}
+                    disabled={locked}
                     onCheckedChange={setSquareCrop}
                     className="data-[state=checked]:bg-emerald-600"
                   />
@@ -282,7 +296,13 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
 
               {isImage && squareCrop ? (
                 <>
-                  <div className="relative h-56 w-full overflow-hidden rounded-xl border border-white/10 bg-black">
+                  <div
+                    className={cn(
+                      "relative h-56 w-full overflow-hidden rounded-xl border border-white/10 bg-black",
+                      locked && "pointer-events-none opacity-80",
+                    )}
+                    aria-disabled={locked || undefined}
+                  >
                     <Cropper
                       image={previewUrl}
                       crop={crop}
@@ -298,6 +318,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                   <div className="space-y-1.5">
                     <Label className="text-xs text-slate-400">Zoom</Label>
                     <Slider
+                      disabled={locked}
                       min={100}
                       max={300}
                       step={1}
@@ -328,7 +349,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
             <Label className="text-slate-400">{isPost ? "Caption" : "Title"}</Label>
             {isPost ? (
               <Textarea
-                value={captionOrTitle}
+                value={published?.text ?? captionOrTitle}
+                disabled={locked}
                 onChange={(e) => setCaptionOrTitle(e.target.value)}
                 placeholder="Say something about this post…"
                 rows={3}
@@ -337,7 +359,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
               />
             ) : (
               <Input
-                value={captionOrTitle}
+                value={published?.text ?? captionOrTitle}
+                disabled={locked}
                 onChange={(e) => setCaptionOrTitle(e.target.value)}
                 placeholder="e.g. Game highlights"
                 maxLength={120}
@@ -353,10 +376,12 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                 <button
                   key={v}
                   type="button"
+                  disabled={locked}
+                  aria-pressed={(published?.visibility ?? visibility) === v}
                   onClick={() => setVisibility(v)}
                   className={cn(
-                    "rounded-lg border px-3 py-2 text-xs font-semibold capitalize transition-colors",
-                    visibility === v
+                    "rounded-lg border px-3 py-2 text-xs font-semibold capitalize transition-colors disabled:cursor-not-allowed",
+                    (published?.visibility ?? visibility) === v
                       ? "border-emerald-500/60 bg-emerald-600/20 text-white"
                       : "border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06]",
                   )}

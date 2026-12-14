@@ -30,6 +30,12 @@ export function FeedComposer({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  /** The draft as last typed — read after a post, when this render's `draft` is out of date. */
+  const draftRef = useRef("");
+  const changeDraft = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
 
   const post = async () => {
     const body = draft.trim();
@@ -38,13 +44,11 @@ export function FeedComposer({
     const ok = await onPost(body);
     setBusy(false);
     if (!ok) return; // the draft stays, to try again
-    // Text typed while it was posting is a new draft: keep it, and keep the editor open. Read the
-    // textarea, not state (this closure's `draft` is from before the post) and not a value set
-    // inside a state updater, which React may only run at the next render. Closed meanwhile
-    // (Cancel): nothing new was typed.
-    const onScreen = areaRef.current ? areaRef.current.value : body;
-    if (onScreen.trim() === body) {
-      setDraft("");
+    // Text typed while it was posting is a new draft: keep it, and keep the editor open. Compare
+    // with the draft as last typed (a ref: this closure's `draft` is from before the post), which
+    // also holds what was typed before the editor was closed.
+    if (draftRef.current.trim() === body) {
+      changeDraft("");
       setOpen(false);
     }
   };
@@ -78,7 +82,7 @@ export function FeedComposer({
             <textarea
               ref={areaRef}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => changeDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") setOpen(false);
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void post();

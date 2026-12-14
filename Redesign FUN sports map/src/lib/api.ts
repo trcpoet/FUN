@@ -1792,6 +1792,22 @@ export async function followUser(userId: string): Promise<{ status: FollowState 
   return { status: ((data as FollowState) ?? "accepted"), error: null };
 }
 
+/** My follow relationship to a user, or null when it couldn't be read (not the same as "none"). */
+export async function readMyFollowState(userId: string): Promise<FollowState | null> {
+  if (!supabase || !userId) return null;
+  const uid = await getAuthUserIdCached();
+  if (!uid) return null;
+  const { data, error } = await supabase
+    .from("user_follows")
+    .select("status")
+    .eq("follower_id", uid)
+    .eq("followed_id", userId)
+    .maybeSingle();
+  if (error) return null;
+  const s = (data as { status?: string } | null)?.status;
+  return s === "pending" ? "pending" : s === "accepted" ? "accepted" : "none";
+}
+
 /** My follow relationship to a user: none / pending request / accepted. */
 export async function getMyFollowState(userId: string): Promise<FollowState> {
   if (!supabase || !userId) return "none";
