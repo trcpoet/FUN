@@ -105,6 +105,8 @@ export default function SavedPosts() {
 /** Photos and games bookmarked in the feed, newest save first; a tap on the bookmark removes it. */
 function SavedPostsGrid() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const viewerId = user?.id ?? null;
   const [items, setItems] = useState<SavedFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -170,7 +172,7 @@ function SavedPostsGrid() {
     removingRef.current.add(key);
     setItems((list) => list.filter((x) => rowKey(x) !== key));
     // "Not saved", not a toggle: if another device already removed it, this can't save it again.
-    const { saved, error: err } = await setFeedSave(it.item_kind, it.item_id, false);
+    const { saved, error: err } = await setFeedSave(it.item_kind, it.item_id, false, viewerId);
     removingRef.current.delete(key);
     if (!err && !saved) goneRef.current.add(key);
     if (err || saved) {

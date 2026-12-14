@@ -423,7 +423,7 @@ export default function Feed() {
         );
       put(!current);
       // The state asked for, not a flip: a retry after a lost reply can't undo it.
-      const { saved, error } = await setFeedSave(kind, id, !current);
+      const { saved, error } = await setFeedSave(kind, id, !current, owner);
       savingRef.current.delete(lock);
       const stillHere = viewerRef.current === owner;
       if (error) {
@@ -457,7 +457,9 @@ export default function Feed() {
   };
 
   // The next page arrives before the reader reaches the end.
-  const moreRef = useLoadMoreSentinel(feed.loadMore, feed.hasMore && !feed.loadingMore, rows.length);
+  // Paused while a refresh replaces the list; turning back on reconnects the observer, so a footer
+  // that stayed in view through the refresh still loads the next page.
+  const moreRef = useLoadMoreSentinel(feed.loadMore, feed.hasMore && !feed.loadingMore && !feed.refreshing, rows.length);
   const moreFooter = feed.moreError ? (
     <div className="flex justify-center py-4">
       <button type="button" onClick={feed.retryMore} className="rounded-full bg-white/[0.06] px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/[0.1]">

@@ -915,6 +915,8 @@ export async function setFeedSave(
   kind: "media" | "game",
   id: string,
   saved: boolean,
+  /** The account that asked. The fallback's calls stop if someone else is signed in by then. */
+  expectUserId?: string | null,
 ): Promise<{ saved: boolean | null; error: Error | null }> {
   if (!supabase) return { saved: null, error: new Error("Supabase not configured") };
   const { data, error } = await supabase.rpc("set_feed_save", { p_kind: kind, p_id: id, p_saved: saved });
@@ -926,8 +928,14 @@ export async function setFeedSave(
     expireFeed();
     return { saved: null, error: new Error(error.message) };
   }
+  // Before `set_feed_save` is deployed: toggle, and toggle back if that went the wrong way —
+  // each call only while the account that asked is still the one signed in.
+  const switched = async () => expectUserId != null && (await getAuthUserIdCached()) !== expectUserId;
+  const changed = { saved: null, error: new Error("You're signed in as someone else now.") };
+  if (await switched()) return changed;
   const first = await toggleFeedSave(kind, id);
   if (first.error || first.saved === saved) return first;
+  if (await switched()) return changed;
   return toggleFeedSave(kind, id);
 }
 
