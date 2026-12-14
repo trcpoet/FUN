@@ -79,7 +79,7 @@ export function FeedPost({
             {verb}
           </p>
           {when ? (
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-slate-400">
               <time dateTime={createdAt}>{when}</time>
             </p>
           ) : null}
