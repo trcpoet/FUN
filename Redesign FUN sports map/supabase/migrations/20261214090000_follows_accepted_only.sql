@@ -20,7 +20,16 @@
 -- definer); and `request_follow` returns the relationship as stored, so a repeat request to
 -- someone who already approved reads "accepted", not "pending" (CodeRabbit, #48).
 --
--- Found by CodeRabbit's review of #48 and an audit of every reader of `user_follows`.
+-- Access already granted the old way is closed too, where the schema can tell (CodeRabbit, #50):
+-- a reply sent under an unapproved request no longer keeps a friends-only note readable, and DMs
+-- are checked where they are written — a new thread and every new message need what `can_dm`
+-- allows, which before was only asked by the client. Membership of DM threads is made only by
+-- `get_or_create_dm_thread`: the policy that let a member add themselves to any thread is gone.
+-- What the schema can't tell apart (accepted follows of private players with no record of who
+-- approved them; friends-only game seats taken through a request) is left for a decision; the
+-- audit queries are in MIGRATION_ORDER.md.
+--
+-- Found by CodeRabbit's reviews of #48 and #50 and an audit of every reader of `user_follows`.
 -- NOT APPLIED. Rehearsed on a local copy; apply only with an explicit OK.
 
 -- 1. Writes: only through the functions ------------------------------------------------------
@@ -61,7 +70,32 @@ alter policy "map_notes: read visible" on public.map_notes
       )
     )
     or (((select auth.uid()) is not null) and (created_by = (select auth.uid())))
-    or map_note_has_replied(id, (select auth.uid()))
+    -- A reply keeps a note readable after it ends: a public note always; a friends-only note only
+    -- while the two are friends, so a reply sent under a request nobody approved grants nothing;
+    -- a private note never (its author is covered above).
+    or (
+      map_note_has_replied(id, (select auth.uid()))
+      and (
+        visibility = 'public'
+        or (
+          visibility = 'friends'
+          and (
+            exists (
+              select 1 from public.user_follows
+               where user_follows.follower_id = (select auth.uid())
+                 and user_follows.followed_id = map_notes.created_by
+                 and user_follows.status = 'accepted'
+            )
+            or exists (
+              select 1 from public.user_follows
+               where user_follows.follower_id = map_notes.created_by
+                 and user_follows.followed_id = (select auth.uid())
+                 and user_follows.status = 'accepted'
+            )
+          )
+        )
+      )
+    )
     or map_note_in_place_history(expires_at, visibility, venue_id, keep_in_history)
   );
 
@@ -236,7 +270,7 @@ as $function$
   LIMIT limit_count;
 $function$;
 
--- 5. Direct messages ----------------------------------------------------------------------------
+-- 5. Who may message whom: `can_dm` ---------------------------------------------------------------
 
 create or replace function public.can_dm(p_other_user_id uuid)
  returns boolean
@@ -277,7 +311,86 @@ begin
   return coalesce(v_shared_game, false);
 end $function$;
 
--- 6. request_follow says what is stored --------------------------------------------------------
+-- 6. DMs, checked where they are written ------------------------------------------------------
+-- `can_dm` was asked only by the client before it called `get_or_create_dm_thread`, and the
+-- message insert policy checked only that the sender is in the thread.
+
+-- Can the caller send in this thread: a member, writing to someone `can_dm` allows. A definer
+-- function because members can read only their own membership row, so a policy alone can't see
+-- who the other member is.
+create or replace function public.dm_thread_allows_send(p_thread_id uuid)
+ returns boolean
+ language sql
+ stable security definer
+ set search_path to 'public'
+as $function$
+  select exists (
+           select 1 from public.dm_thread_members me
+            where me.thread_id = p_thread_id and me.user_id = auth.uid()
+         )
+     and exists (
+           select 1 from public.dm_thread_members other
+            where other.thread_id = p_thread_id
+              and other.user_id <> auth.uid()
+              and public.can_dm(other.user_id)
+         );
+$function$;
+
+revoke execute on function public.dm_thread_allows_send(uuid) from public, anon;
+grant execute on function public.dm_thread_allows_send(uuid) to authenticated, service_role;
+
+-- Every new message, however it is sent. Old messages stay readable.
+alter policy dm_messages_insert_members on public.dm_messages
+  with check (((select auth.uid()) = user_id) and public.dm_thread_allows_send(thread_id));
+
+create or replace function public.get_or_create_dm_thread(p_other uuid)
+ returns uuid
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  me uuid := auth.uid();
+  tid uuid;
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  if p_other is null or p_other = me then
+    raise exception 'Invalid user';
+  end if;
+
+  select t.id into tid
+  from public.dm_threads t
+  join public.dm_thread_members a on a.thread_id = t.id and a.user_id = me
+  join public.dm_thread_members b on b.thread_id = t.id and b.user_id = p_other
+  limit 1;
+
+  if tid is not null then
+    return tid;
+  end if;
+
+  -- A new conversation needs what the client always asked for: a follow (accepted) or a game
+  -- played together.
+  if not public.can_dm(p_other) then
+    raise exception 'not_allowed' using errcode = '42501';
+  end if;
+
+  insert into public.dm_threads default values returning id into tid;
+  insert into public.dm_thread_members (thread_id, user_id) values (tid, me);
+  insert into public.dm_thread_members (thread_id, user_id) values (tid, p_other);
+  return tid;
+end;
+$function$;
+
+-- Threads and memberships are made only by the function above; messages are only read and sent.
+drop policy if exists dm_thread_members_insert_self on public.dm_thread_members;
+revoke insert, update, delete, truncate, references, trigger, maintain on public.dm_threads from anon, authenticated;
+revoke insert, update, delete, truncate, references, trigger, maintain on public.dm_thread_members from anon, authenticated;
+revoke update, delete, truncate, references, trigger, maintain on public.dm_messages from anon, authenticated;
+revoke insert on public.dm_messages from anon;
+
+-- 7. request_follow says what is stored --------------------------------------------------------
 
 create or replace function public.request_follow(p_target uuid)
  returns text

@@ -14,7 +14,7 @@ import {
 } from "../ui/carousel";
 import { cn } from "../ui/utils";
 import { readFollowedIds, writeFollowedIds } from "../../../lib/localFollows";
-import { followUser, unfollowUser } from "../../../lib/api";
+import { followUser, getMyFollowState, unfollowUser } from "../../../lib/api";
 import { toast } from "sonner";
 
 function requestGeo(): Promise<{ lat: number; lng: number } | null> {
@@ -76,6 +76,15 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
 
   /** Requests sent to private players on this visit: theirs to accept, so not "Following" yet. */
   const [requested, setRequested] = useState<Set<string>>(() => new Set());
+  /** One action per player at a time: a second tap waits, so an old reply can't undo a newer one. */
+  const [busy, setBusy] = useState<Set<string>>(() => new Set());
+  const markBusy = (id: string, on: boolean) =>
+    setBusy((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   const setFollowedAndCache = (update: (prev: Set<string>) => Set<string>) =>
     setFollowed((prev) => {
       const next = update(prev);
@@ -84,7 +93,16 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
     });
 
   const toggleFollow = async (id: string) => {
-    if (requested.has(id)) return;
+    if (requested.has(id) || busy.has(id)) return;
+    markBusy(id, true);
+    try {
+      await runFollow(id);
+    } finally {
+      markBusy(id, false);
+    }
+  };
+
+  const runFollow = async (id: string) => {
     const willFollow = !followed.has(id);
     setFollowedAndCache((prev) => {
       const next = new Set(prev);
@@ -100,7 +118,11 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
       }
       return;
     }
-    const { status, error } = await followUser(id);
+    const result = await followUser(id);
+    const { error } = result;
+    // "pending" is what a private player's request returns — even from a server that predates
+    // returning the stored answer, when they had already said yes. The stored relationship decides.
+    const status = result.status === "pending" ? await getMyFollowState(id) : result.status;
     if (error || status === "pending") {
       // A private player decides: until they do, it is a request, not a follow.
       setFollowedAndCache((prev) => {
@@ -202,7 +224,8 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
                                 ? "border-white/15 bg-white/[0.06] text-slate-300 hover:bg-white/[0.08]"
                                 : "bg-emerald-600 text-white hover:bg-emerald-700",
                             )}
-                            disabled={isRequested}
+                            disabled={isRequested || busy.has(p.profile_id)}
+                            aria-busy={busy.has(p.profile_id) || undefined}
                             onClick={() => void toggleFollow(p.profile_id)}
                           >
                             {isFollowing ? "Following" : isRequested ? "Requested" : "Follow"}

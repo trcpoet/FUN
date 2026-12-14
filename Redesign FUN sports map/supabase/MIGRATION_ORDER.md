@@ -852,26 +852,71 @@ is done.
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
 - **`20261214090000_follows_accepted_only.sql` — ⏳ NOT APPLIED** (waiting for Tahsin's explicit OK).
-  Every "are these two connected?" check except `is_squad` read `user_follows` without `status`,
-  so a follow request nobody had approved already opened friends-only map notes (the read policy
-  and `map_note_visible_to`), friends-only games — seen and joinable (`is_eligible_to_join_game`,
-  used by the games read policy) — a close-friends player's live location (`get_profiles_nearby`)
-  and DMs (`can_dm`). And approval could be skipped: the insert policy checked only
-  `follower_id` and `status` defaults to `'accepted'`, so a member could insert an accepted follow
-  of a private player directly (the app's own legacy import did, at every sign-in — removed in the
-  same PR). Now: all five require `status = 'accepted'`; insert/update/truncate/references/
-  trigger/maintain are revoked from `anon` and `authenticated` and the insert policy dropped, so a
-  follow is made only by `request_follow` (security definer); unfollowing your own stays direct.
-  `request_follow` returns the stored relationship, so asking again after approval reads
-  "accepted". The note policy is changed with `alter policy`, so reads never lack a policy.
-  Order: ship the client first or with it; either way round is safe (an old client's direct
-  import fails quietly, and the new client only reads).
-  Rehearsed on Homebrew Postgres 18 (the `fun` copy): before, with only a pending request, Alex
-  read Dee's friends-only note and game, could join it and DM her; after, none of those until Dee
-  accepts, then all of them; an accepted follow (Bea) unchanged; a direct insert, a self-accepting
-  update and a truncate refused; unfollow works; a public follow is accepted at once; a repeat
-  request after approval returns "accepted". `get_profiles_nearby` needs PostGIS, which the local
-  copy lacks: checked by its body (created with `check_function_bodies = off`), not by a run.
+  **Follows.** Every "are these two connected?" check except `is_squad` read `user_follows`
+  without `status`. So a follow request nobody had approved already opened:
+  - friends-only map notes (the read policy and `map_note_visible_to`)
+  - friends-only games, seen and joinable (`is_eligible_to_join_game`, which the games read policy
+    uses)
+  - a close-friends player's live location (`get_profiles_nearby`)
+  - DMs (`can_dm`)
+
+  And approval could be skipped. The insert policy checked only `follower_id`, and `status`
+  defaults to `'accepted'`, so a member could insert an accepted follow of a private player
+  directly. The app's own legacy import did exactly that at every sign-in; it is removed in the
+  same PR. Now all five checks require `status = 'accepted'`, and every write on `user_follows`
+  except unfollowing your own is revoked, so a follow is made only by `request_follow` (security
+  definer). `request_follow` also returns the stored relationship.
+
+  **Replies.** A reply keeps a note readable after it ends: a public note always, a friends-only
+  note only while the two are friends, a private note never (its author excepted).
+
+  **DMs, checked where they are written.**
+  - `get_or_create_dm_thread` refuses a *new* thread without `can_dm`; an existing thread is still
+    returned, so history stays readable.
+  - Every new message needs `dm_thread_allows_send` (security definer, since a member can't see the
+    other member's row).
+  - The policy that let a member add themselves to any thread is dropped.
+  - Threads and memberships lose every direct write, and messages lose update, delete and truncate.
+
+  Policies change with `alter policy`, so reads are never without one. Ship the client first or
+  with it; either order is safe.
+
+  **Before applying, decide two things the schema can't settle** (read-only audits; nothing
+  records who approved a follow):
+  ```sql
+  -- Accepted follows of players who are private now: approved, public when followed, or bypassed?
+  select f.follower_id, f.followed_id, f.created_at
+    from public.user_follows f join public.profiles p on p.id = f.followed_id
+   where f.status = 'accepted' and coalesce((p.athlete_profile->>'is_private')::boolean, false);
+  -- Seats in friends-only games still to be played, backed by neither an accepted follow nor an
+  -- approved invite (taken through a request).
+  select g.id, g.title, gp.user_id
+    from public.games g join public.game_participants gp on gp.game_id = g.id
+   where g.visibility = 'friends_only' and gp.user_id <> g.created_by
+     and g.status not in ('completed', 'cancelled') and (g.ends_at is null or g.ends_at > now())
+     and not exists (select 1 from public.user_follows f where f.status = 'accepted'
+           and ((f.follower_id = gp.user_id and f.followed_id = g.created_by)
+             or (f.follower_id = g.created_by and f.followed_id = gp.user_id)))
+     and not exists (select 1 from public.game_chat_invites i where i.game_id = g.id
+           and i.invitee_user_id = gp.user_id and i.status = 'approved');
+  ```
+  The options for the first are: keep the follows, set them back to `pending` for the private
+  player to re-approve, or ask each player. For the second: keep the seats or remove them.
+
+  **Rehearsed** on Homebrew Postgres 18 (the `fun` copy).
+  - Before: with only a pending request, Alex read Dee's friends-only note and game, could join it,
+    and could DM her.
+  - After: none of those until Dee accepts, then all of them. An accepted follow (Bea) is
+    unchanged.
+  - Writes: a direct follow insert, a self-accepting update and truncates are refused. Unfollow
+    works, a public follow is accepted at once, and a repeat request after approval returns
+    "accepted".
+  - Replies: a reply under a pending request grants no read, and an ended public note stays
+    readable to its replier.
+  - DMs: no new thread without a relationship or on a pending request. An old thread keeps its
+    history and refuses new messages until Dee accepts, then sends again. Nobody can join another
+    thread, and messages can't be edited or truncated.
+  - Not run: `get_profiles_nearby` needs PostGIS, so it was checked by its body only.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
