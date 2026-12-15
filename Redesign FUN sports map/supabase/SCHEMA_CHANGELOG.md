@@ -1,8 +1,9 @@
 # Schema changelog
 
-## 2026-12-14 — A follow counts once it is accepted (not applied yet)
+## 2026-12-14 — A follow counts once it is accepted
 
-`20261214090000_follows_accepted_only.sql` — **not applied**.
+`20261214090000_follows_accepted_only.sql` — applied to production 2026-12-14. The 2 accepted
+follows of now-private players were set back to pending for re-approval.
 
 A request to follow a private player no longer opens their friends-only notes and games, their
 close-friends location or their DMs before they accept; and a follow can be made only through

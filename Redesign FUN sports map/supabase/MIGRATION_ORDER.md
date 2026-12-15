@@ -851,7 +851,7 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
-- **`20261214090000_follows_accepted_only.sql` — ⏳ NOT APPLIED** (waiting for Tahsin's explicit OK).
+- **`20261214090000_follows_accepted_only.sql` — ✅ APPLIED 2026-12-14** (after Tahsin's explicit OK).
   **Follows.** Every "are these two connected?" check except `is_squad` read `user_follows`
   without `status`. So a follow request nobody had approved already opened:
   - friends-only map notes (the read policy and `map_note_visible_to`)
@@ -935,6 +935,22 @@ is done.
     thread, and messages can't be edited or truncated. A thread with an uninvited third member takes
     no new messages, and the pair gets a fresh two-person thread.
   - Not run: `get_profiles_nearby` needs PostGIS, so it was checked by its body only.
+
+  **On production, 2026-12-14.** A dry run in a rolled-back transaction, as a signed-in stand-in,
+  applied cleanly. The map's game lists returned the same counts before and after (none open in
+  the sampled areas that day), and a direct follow insert and a truncate were refused. The audits
+  found 0 pending follows, 0 live friends-only notes, 0 friends-only seats without a basis and 0
+  DM threads with a third member, plus **2 accepted follows of players who are now private**.
+  On Tahsin's decision those 2 were set back to `pending` for the players to re-approve; none
+  remain. Then applied and ledgered.
+
+  After applying: `user_follows` keeps "read public" and "delete own", with `authenticated`
+  holding select/delete only. The note policy and the five functions require an accepted follow,
+  and `request_follow` returns the stored status. `dm_thread_allows_send` is executable by
+  `authenticated` only, the message insert policy uses it, and the self-add policy is gone. The
+  three game lists check eligibility and kept their execute grants. Over `/rest/v1` a guest gets
+  401/42501 from the new functions and from a direct follow insert, while
+  `get_guest_games_nearby` still answers 200.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
