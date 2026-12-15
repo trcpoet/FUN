@@ -435,7 +435,7 @@ export function MediaFeedCard(props: {
         </p>
       ) : null}
 
-      <PostEngagementBar postId={item.id} shareUrl={url} caption={item.body} />
+      <PostEngagementBar postId={item.id} shareUrl={url} caption={item.body} initial={item.engagement} />
     </article>
   );
 }

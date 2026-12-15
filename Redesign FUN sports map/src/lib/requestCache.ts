@@ -3,6 +3,11 @@ type Entry<T> = {
   ttlMs: number;
   value?: T;
   promise?: Promise<T>;
+  /**
+   * Invalidated while its request was in flight. That answer describes the state before the
+   * change that invalidated it (a save, say), so it lands stale and the next read asks again.
+   */
+  invalidated?: boolean;
 };
 
 const store = new Map<string, Entry<unknown>>();
@@ -176,7 +181,9 @@ export function cacheSet<T>(key: string, update: (prev: T | undefined) => T) {
  */
 export function cacheInvalidate(prefix: string) {
   for (const [k, hit] of store) {
-    if (k.startsWith(prefix)) hit.ts = 0;
+    if (!k.startsWith(prefix)) continue;
+    hit.ts = 0;
+    if (hit.promise) hit.invalidated = true;
   }
 }
 
@@ -210,23 +217,26 @@ export function cachedAsync<T>(key: string, ttlMs: number, fn: () => Promise<T>)
   const hit = lookup<T>(key);
 
   if (hit) {
-    if (hit.promise) return hit.promise;
+    // A request that began before an invalidation answers for the old state: don't share it.
+    if (hit.promise && !hit.invalidated) return hit.promise;
     if (hit.value !== undefined && now - hit.ts <= hit.ttlMs) return Promise.resolve(hit.value);
   }
 
   const entry: Entry<T> = { ts: hit?.ts ?? now, ttlMs, value: hit?.value };
   const p = fn()
     .then((v) => {
-      entry.value = v;
       entry.promise = undefined;
-      entry.ts = Date.now();
-      store.set(key, entry);
+      // Superseded by a newer request, or cleared (a sign-out): this answer must not land.
+      if (store.get(key) !== entry) return v;
+      entry.value = v;
+      entry.ts = entry.invalidated ? 0 : Date.now();
+      entry.invalidated = false;
       schedulePersist(key);
       return v;
     })
     .catch((e) => {
       entry.promise = undefined;
-      if (entry.value === undefined) store.delete(key);
+      if (store.get(key) === entry && entry.value === undefined) store.delete(key);
       throw e;
     });
 

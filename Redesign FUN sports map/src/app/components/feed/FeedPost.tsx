@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Bookmark } from "lucide-react";
 import { formatRelativeShort } from "../../../lib/formatRelative";
 import { prefetchPublicProfile } from "../../../lib/profileQueries";
 import { cn } from "../ui/utils";
@@ -18,6 +19,7 @@ export function FeedPost({
   createdAt,
   kind,
   onOpenProfile,
+  save,
   children,
   className,
 }: {
@@ -28,6 +30,8 @@ export function FeedPost({
   /** The small chip on the right: Game, Note, Status, Photo, Reel. */
   kind: string;
   onOpenProfile?: (userId: string) => void;
+  /** Photos and games: the bookmark, Snapgram's save. Absent for notes and statuses. */
+  save?: { saved: boolean; onToggle: () => void };
   children: ReactNode;
   className?: string;
 }) {
@@ -83,6 +87,18 @@ export function FeedPost({
         <span className="shrink-0 rounded-full bg-white/[0.05] px-2.5 py-1 font-display text-[11px] font-bold text-slate-300">
           {kind}
         </span>
+        {save ? (
+          <button
+            type="button"
+            onClick={save.onToggle}
+            aria-pressed={save.saved}
+            aria-label={save.saved ? "Remove from saved" : "Save"}
+            title={save.saved ? "Saved" : "Save"}
+            className="-mr-1 grid size-10 shrink-0 place-items-center rounded-full text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            <Bookmark className={cn("size-5", save.saved && "fill-primary text-primary")} aria-hidden />
+          </button>
+        ) : null}
       </div>
       {children}
     </div>

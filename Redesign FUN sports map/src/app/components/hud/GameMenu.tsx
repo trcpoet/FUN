@@ -4,6 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { motion, useReducedMotion } from "motion/react";
 import {
   Bell,
+  Bookmark,
   ChevronRight,
   Dumbbell,
   MapPin,
@@ -50,6 +51,7 @@ const ICONS: Record<HudItemId, LucideIcon> = {
   nearby: MapPin,
   train: Dumbbell,
   messages: MessageCircle,
+  saved: Bookmark,
   alerts: Bell,
   settings: Settings,
 };
@@ -236,7 +238,7 @@ export default function GameMenu({
               ))}
             </div>
 
-            <motion.div {...enter(5)} className="flex justify-center gap-6 pt-2">
+            <motion.div {...enter(5)} className="mx-auto grid w-full max-w-sm grid-cols-4 gap-1 pt-2">
               {secondary.map((item) => {
                 const Icon = ICONS[item.id];
                 const badge = item.id === "messages" ? badgeText(counts.messages) : item.id === "alerts" ? badgeText(counts.alerts) : null;
@@ -246,7 +248,7 @@ export default function GameMenu({
                     type="button"
                     onClick={() => pick(item.id)}
                     aria-label={badge ? `${item.label}, ${badge} unread` : item.label}
-                    className="group flex w-20 flex-col items-center gap-1.5 rounded-2xl py-1 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/50"
+                    className="group flex flex-col items-center gap-1.5 rounded-2xl py-1 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/50"
                   >
                     <span className="relative grid size-13 place-items-center rounded-full bg-surface-2/90 text-foreground transition-colors group-hover:bg-surface-3 group-hover:text-primary">
                       <Icon className="size-5" aria-hidden />

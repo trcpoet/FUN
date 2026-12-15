@@ -1,5 +1,25 @@
 # Schema changelog
 
+## 2026-12-14 — Saves: tighter grants, checked at the write, set not toggle
+
+`20261214100000_feed_saves_hardening.sql` — applied to production 2026-12-14.
+
+`feed_saves` gives members only what the client uses (read, save, unsave); every save is checked
+against what the member can see, however it arrives; `set_feed_save` replaces the toggle for
+"remove", so a retry can't undo it; and the Saved read returns each game's length. See
+`MIGRATION_ORDER.md`.
+
+## 2026-12-13 — The feed, a page at a time, with authors; saved posts
+
+`20261213100000_feed_saves.sql`, `20261213110000_get_feed_page.sql`.
+
+The redesigned feed scrolls without end, leads every post with its author and has a bookmark.
+`get_feed_page` returns one page of notes, games, statuses and photos with who posted them, the
+counts and whether you saved it — one read where there were four plus three per photo — and
+decides "Following" on the server. `feed_saves` holds the saves (photos and games only: notes
+and statuses end on their own). Both additive and security invoker, applied to production 2026-12-13; a
+client without them falls back to `get_unified_feed`. See `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Every venue within the radius, not the nearest 1,000
 
 `20261211120000_venues_near_uncapped.sql`.
