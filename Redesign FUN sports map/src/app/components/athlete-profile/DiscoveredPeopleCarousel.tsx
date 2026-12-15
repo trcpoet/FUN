@@ -14,7 +14,8 @@ import {
 } from "../ui/carousel";
 import { cn } from "../ui/utils";
 import { readFollowedIds, writeFollowedIds } from "../../../lib/localFollows";
-import { followUser, unfollowUser } from "../../../lib/api";
+import { followUser, readMyFollowState, unfollowUser } from "../../../lib/api";
+import { toast } from "sonner";
 
 function requestGeo(): Promise<{ lat: number; lng: number } | null> {
   return new Promise((resolve) => {
@@ -73,16 +74,91 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
     void load();
   }, [expanded, load]);
 
-  const toggleFollow = (id: string) => {
-    const willFollow = !followed.has(id);
-    setFollowed((prev) => {
+  /** Requests sent to private players on this visit: theirs to accept, so not "Following" yet. */
+  const [requested, setRequested] = useState<Set<string>>(() => new Set());
+  /** Requests whose state couldn't be read back: checked again whenever the carousel reopens. */
+  const uncertainRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!expanded || uncertainRef.current.size === 0) return;
+    let cancelled = false;
+    for (const id of [...uncertainRef.current]) {
+      void readMyFollowState(id).then((state) => {
+        if (cancelled || state == null) return; // still unreadable: stays Requested
+        uncertainRef.current.delete(id);
+        if (state === "pending") return;
+        setRequested((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        if (state === "accepted") setFollowedAndCache((prev) => new Set(prev).add(id));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
+  /** One action per player at a time: a second tap waits, so an old reply can't undo a newer one. */
+  const [busy, setBusy] = useState<Set<string>>(() => new Set());
+  const markBusy = (id: string, on: boolean) =>
+    setBusy((prev) => {
       const next = new Set(prev);
-      if (willFollow) next.add(id);
+      if (on) next.add(id);
       else next.delete(id);
+      return next;
+    });
+  const setFollowedAndCache = (update: (prev: Set<string>) => Set<string>) =>
+    setFollowed((prev) => {
+      const next = update(prev);
       writeFollowedIds(next);
       return next;
     });
-    void (willFollow ? followUser(id) : unfollowUser(id));
+
+  const toggleFollow = async (id: string) => {
+    if (requested.has(id) || busy.has(id)) return;
+    markBusy(id, true);
+    try {
+      await runFollow(id);
+    } finally {
+      markBusy(id, false);
+    }
+  };
+
+  const runFollow = async (id: string) => {
+    const willFollow = !followed.has(id);
+    setFollowedAndCache((prev) => {
+      const next = new Set(prev);
+      if (willFollow) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    if (!willFollow) {
+      const { error } = await unfollowUser(id);
+      if (error) {
+        setFollowedAndCache((prev) => new Set(prev).add(id));
+        toast.error("Couldn't unfollow", { description: error.message });
+      }
+      return;
+    }
+    const result = await followUser(id);
+    const { error } = result;
+    // "pending" is what a private player's request returns — even from a server that predates
+    // returning the stored answer, when they had already said yes. The stored relationship decides,
+    // and only a confirmed "accepted" is kept as a follow: unreadable counts as still requested.
+    const read = result.status === "pending" ? await readMyFollowState(id) : result.status;
+    if (read == null) uncertainRef.current.add(id);
+    const stored = read ?? "pending";
+    if (error || stored !== "accepted") {
+      setFollowedAndCache((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      // Waiting for them is Requested; "none" (declined meanwhile) is Follow again.
+      if (!error && stored === "pending") setRequested((prev) => new Set(prev).add(id));
+      if (error) toast.error("Couldn't follow", { description: error.message });
+    }
   };
 
   return (
@@ -113,6 +189,7 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
                     const name = p.display_name?.trim() || "Player";
                     const initial = name[0]?.toUpperCase() ?? "?";
                     const isFollowing = followed.has(p.profile_id);
+                    const isRequested = requested.has(p.profile_id);
                     const dist =
                       p.distance_km != null && !Number.isNaN(p.distance_km)
                         ? `${p.distance_km < 1 ? (p.distance_km * 1000).toFixed(0) + " m" : p.distance_km.toFixed(1) + " km"}`
@@ -169,13 +246,15 @@ export function DiscoveredPeopleCarousel({ expanded, onClose, excludeUserId, pri
                             size="sm"
                             className={cn(
                               "mt-2 h-7 w-full text-[11px] sm:h-8 sm:text-xs",
-                              isFollowing
+                              isFollowing || isRequested
                                 ? "border-white/15 bg-white/[0.06] text-slate-300 hover:bg-white/[0.08]"
                                 : "bg-emerald-600 text-white hover:bg-emerald-700",
                             )}
-                            onClick={() => toggleFollow(p.profile_id)}
+                            disabled={isRequested || busy.has(p.profile_id)}
+                            aria-busy={busy.has(p.profile_id) || undefined}
+                            onClick={() => void toggleFollow(p.profile_id)}
                           >
-                            {isFollowing ? "Following" : "Follow"}
+                            {isFollowing ? "Following" : isRequested ? "Requested" : "Follow"}
                           </Button>
                         </div>
                       </CarouselItem>

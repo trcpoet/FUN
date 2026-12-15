@@ -851,6 +851,107 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
+- **`20261214090000_follows_accepted_only.sql` — ✅ APPLIED 2026-12-14** (after Tahsin's explicit OK).
+  **Follows.** Every "are these two connected?" check except `is_squad` read `user_follows`
+  without `status`. So a follow request nobody had approved already opened:
+  - friends-only map notes (the read policy and `map_note_visible_to`)
+  - friends-only games, seen and joinable (`is_eligible_to_join_game`, which the games read policy
+    uses)
+  - a close-friends player's live location (`get_profiles_nearby`)
+  - DMs (`can_dm`)
+
+  And approval could be skipped. The insert policy checked only `follower_id`, and `status`
+  defaults to `'accepted'`, so a member could insert an accepted follow of a private player
+  directly. The app's own legacy import did exactly that at every sign-in; it is removed in the
+  same PR. Now all five checks require `status = 'accepted'`, and every write on `user_follows`
+  except unfollowing your own is revoked, so a follow is made only by `request_follow` (security
+  definer). `request_follow` also returns the stored relationship.
+
+  **Replies.** A reply keeps a note readable after it ends: a public note always, a friends-only
+  note only while the two are friends, a private note never (its author excepted).
+
+  **DMs, checked where they are written.**
+  - `get_or_create_dm_thread` refuses a *new* thread without `can_dm`; an existing thread is still
+    returned, so history stays readable.
+  - Every new message needs `dm_thread_allows_send` (security definer, since a member can't see the
+    other member's row).
+  - The policy that let a member add themselves to any thread is dropped.
+  - A DM thread must be just its two people: a thread someone joined uninvited takes no new
+    messages, and the pair gets a fresh thread.
+  - Threads and memberships lose every direct write, and messages lose update, delete and truncate.
+
+  **Games listed by place.** `get_games_nearby` (the map and Nearby), `get_suggested_games` (the
+  feed's shelf and rail) and `check_nearby_similar_games` (the create sheet) are security definer,
+  and returned games of every visibility; the client only hid them. Each now returns what the games
+  read policy would: public, your own, ones you're in, or ones you're eligible for.
+
+  Policies change with `alter policy`, so reads are never without one. Ship the client first or
+  with it; either order is safe.
+
+  **Before applying, decide two things the schema can't settle** (read-only audits; nothing
+  records who approved a follow):
+  ```sql
+  -- Accepted follows of players who are private now: approved, public when followed, or bypassed?
+  select f.follower_id, f.followed_id, f.created_at
+    from public.user_follows f join public.profiles p on p.id = f.followed_id
+   where f.status = 'accepted' and coalesce((p.athlete_profile->>'is_private')::boolean, false);
+  -- Seats in friends-only games still to be played, backed by neither an accepted follow nor an
+  -- approved invite (taken through a request).
+  select g.id, g.title, gp.user_id
+    from public.games g join public.game_participants gp on gp.game_id = g.id
+   where g.visibility = 'friends_only' and gp.user_id <> g.created_by
+     and g.status not in ('completed', 'cancelled') and (g.ends_at is null or g.ends_at > now())
+     and not exists (select 1 from public.user_follows f where f.status = 'accepted'
+           and ((f.follower_id = gp.user_id and f.followed_id = g.created_by)
+             or (f.follower_id = g.created_by and f.followed_id = gp.user_id)))
+     and not exists (select 1 from public.game_chat_invites i where i.game_id = g.id
+           and i.invitee_user_id = gp.user_id and i.status = 'approved');
+  ```
+  ```sql
+  -- DM threads with more than two members: someone added themselves (the old policy allowed it).
+  -- The originals were inserted with the thread, so their joined_at equals the thread's created_at.
+  select m.thread_id, m.user_id, m.joined_at, (m.joined_at = t.created_at) as original
+    from public.dm_thread_members m join public.dm_threads t on t.id = m.thread_id
+   where m.thread_id in (select thread_id from public.dm_thread_members group by thread_id having count(*) > 2)
+   order by m.thread_id, m.joined_at;
+  ```
+  The options for the first are: keep the follows, set them back to `pending` for the private
+  player to re-approve, or ask each player. For the second: keep the seats or remove them. For
+  the third: no new messages reach those threads after the migration. Removing the extra members
+  also ends their read of the history.
+
+  **Rehearsed** on Homebrew Postgres 18 (the `fun` copy).
+  - Before: with only a pending request, Alex read Dee's friends-only note and game, could join it,
+    and could DM her.
+  - After: none of those until Dee accepts, then all of them. An accepted follow (Bea) is
+    unchanged.
+  - Writes: a direct follow insert, a self-accepting update and truncates are refused. Unfollow
+    works, a public follow is accepted at once, and a repeat request after approval returns
+    "accepted".
+  - Replies: a reply under a pending request grants no read, and an ended public note stays
+    readable to its replier.
+  - DMs: no new thread without a relationship or on a pending request. An old thread keeps its
+    history and refuses new messages until Dee accepts, then sends again. Nobody can join another
+    thread, and messages can't be edited or truncated. A thread with an uninvited third member takes
+    no new messages, and the pair gets a fresh two-person thread.
+  - Not run: `get_profiles_nearby` needs PostGIS, so it was checked by its body only.
+
+  **On production, 2026-12-14.** A dry run in a rolled-back transaction, as a signed-in stand-in,
+  applied cleanly. The map's game lists returned the same counts before and after (none open in
+  the sampled areas that day), and a direct follow insert and a truncate were refused. The audits
+  found 0 pending follows, 0 live friends-only notes, 0 friends-only seats without a basis and 0
+  DM threads with a third member, plus **2 accepted follows of players who are now private**.
+  On Tahsin's decision those 2 were set back to `pending` for the players to re-approve; none
+  remain. Then applied and ledgered.
+
+  After applying: `user_follows` keeps "read public" and "delete own", with `authenticated`
+  holding select/delete only. The note policy and the five functions require an accepted follow,
+  and `request_follow` returns the stored status. `dm_thread_allows_send` is executable by
+  `authenticated` only, the message insert policy uses it, and the self-add policy is gone. The
+  three game lists check eligibility and kept their execute grants. Over `/rest/v1` a guest gets
+  401/42501 from the new functions and from a direct follow insert, while
+  `get_guest_games_nearby` still answers 200.
+
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 
 **Resolved.** Re-checked 2026-09-28: `GET /auth/v1/settings` reports

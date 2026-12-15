@@ -1,5 +1,16 @@
 # Schema changelog
 
+## 2026-12-14 — A follow counts once it is accepted
+
+`20261214090000_follows_accepted_only.sql` — applied to production 2026-12-14. The 2 accepted
+follows of now-private players were set back to pending for re-approval.
+
+A request to follow a private player no longer opens their friends-only notes and games, their
+close-friends location or their DMs before they accept; and a follow can be made only through
+`request_follow`, so approval can't be skipped by writing the row directly. DMs are checked where
+they are written (a new thread, every new message), and nobody can add themselves to someone
+else's thread. Two audits to run first are in `MIGRATION_ORDER.md`.
+
 ## 2026-12-11 — Every venue within the radius, not the nearest 1,000
 
 `20261211120000_venues_near_uncapped.sql`.

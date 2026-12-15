@@ -4,7 +4,7 @@ import {
   isPermissionDenied,
   isTransientRpcError,
   friendlyRpcError,
-  mapAuthError, isTransientRpcResult } from "./rpcErrors";
+  mapAuthError, isTransientRpcResult, isDmRefusal } from "./rpcErrors";
 
 describe("transient server failures", () => {
   // 2026-08-11: the API layer returned 500s then a wall of 503s across every endpoint while
@@ -246,5 +246,18 @@ describe("isTransientRpcResult — the shape supabase-js actually returns", () =
 
   it("does not treat a 200 as transient even if the body mentions an outage", () => {
     expect(isTransientRpcResult({ error: null, status: 200 })).toBe(false);
+  });
+});
+
+describe("isDmRefusal", () => {
+  it("knows the database's no: a refused thread or a refused message", () => {
+    expect(isDmRefusal({ code: "42501", message: "not_allowed" })).toBe(true);
+    expect(isDmRefusal({ code: "42501", message: 'new row violates row-level security policy for table "dm_messages"' })).toBe(true);
+    expect(isDmRefusal({ message: "new row violates row-level security policy" })).toBe(true);
+  });
+  it("leaves everything else alone", () => {
+    expect(isDmRefusal(null)).toBe(false);
+    expect(isDmRefusal({ code: "23505", message: "duplicate key value" })).toBe(false);
+    expect(isDmRefusal({ code: "PGRST301", message: "JWT expired" })).toBe(false);
   });
 });

@@ -1551,6 +1551,22 @@ export async function followUser(userId: string): Promise<{ status: FollowState 
   return { status: ((data as FollowState) ?? "accepted"), error: null };
 }
 
+/** My follow relationship to a user, or null when it couldn't be read (not the same as "none"). */
+export async function readMyFollowState(userId: string): Promise<FollowState | null> {
+  if (!supabase || !userId) return null;
+  const uid = await getAuthUserIdCached();
+  if (!uid) return null;
+  const { data, error } = await supabase
+    .from("user_follows")
+    .select("status")
+    .eq("follower_id", uid)
+    .eq("followed_id", userId)
+    .maybeSingle();
+  if (error) return null;
+  const s = (data as { status?: string } | null)?.status;
+  return s === "pending" ? "pending" : s === "accepted" ? "accepted" : "none";
+}
+
 /** My follow relationship to a user: none / pending request / accepted. */
 export async function getMyFollowState(userId: string): Promise<FollowState> {
   if (!supabase || !userId) return "none";
@@ -1606,29 +1622,6 @@ export async function unfollowUser(userId: string): Promise<{ error: Error | nul
   expireFeed();
   cacheInvalidate(`profile:public:${userId}`); // its cached follow state
   return { error: error ? new Error(error.message) : null };
-}
-
-/**
- * One-time merge of any legacy localStorage follows into user_follows, then
- * return the authoritative DB set. Safe to call on every login (idempotent).
- */
-export async function migrateLocalFollowsToDb(localIds: Set<string>): Promise<Set<string>> {
-  if (!supabase) return localIds;
-  const userId = await getAuthUserIdCached();
-  if (!userId) return localIds;
-  const toInsert = [...localIds]
-    .filter((id) => id && id !== userId)
-    .map((id) => ({ follower_id: userId, followed_id: id }));
-  if (toInsert.length > 0) {
-    await supabase
-      .from("user_follows")
-      .upsert(toInsert, { onConflict: "follower_id,followed_id", ignoreDuplicates: true });
-  }
-  const { data } = await supabase
-    .from("user_follows")
-    .select("followed_id")
-    .eq("follower_id", userId);
-  return new Set((data ?? []).map((r) => r.followed_id as string));
 }
 
 export type FollowListEntry = {
