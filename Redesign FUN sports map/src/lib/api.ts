@@ -1873,29 +1873,6 @@ export async function unfollowUser(userId: string): Promise<{ error: Error | nul
   return { error: error ? new Error(error.message) : null };
 }
 
-/**
- * One-time merge of any legacy localStorage follows into user_follows, then
- * return the authoritative DB set. Safe to call on every login (idempotent).
- */
-export async function migrateLocalFollowsToDb(localIds: Set<string>): Promise<Set<string>> {
-  if (!supabase) return localIds;
-  const userId = await getAuthUserIdCached();
-  if (!userId) return localIds;
-  const toInsert = [...localIds]
-    .filter((id) => id && id !== userId)
-    .map((id) => ({ follower_id: userId, followed_id: id }));
-  if (toInsert.length > 0) {
-    await supabase
-      .from("user_follows")
-      .upsert(toInsert, { onConflict: "follower_id,followed_id", ignoreDuplicates: true });
-  }
-  const { data } = await supabase
-    .from("user_follows")
-    .select("followed_id")
-    .eq("follower_id", userId);
-  return new Set((data ?? []).map((r) => r.followed_id as string));
-}
-
 export type FollowListEntry = {
   userId: string;
   displayName: string | null;

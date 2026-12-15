@@ -1,7 +1,7 @@
 import { supabase } from "./supabase";
 import type { DmInboxRow, DmMessageRow } from "./supabase";
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import { isMissingRpc } from "./rpcErrors";
+import { isDmRefusal, isMissingRpc } from "./rpcErrors";
 import { subscribeWithRetry } from "./realtimeRetry";
 import { CHAT_PAGE_SIZE, isDuplicateSend } from "./gameChat";
 
@@ -61,6 +61,8 @@ export async function getOrCreateDmThread(otherUserId: string): Promise<{
 
     const { data, error } = await supabase.rpc("get_or_create_dm_thread", { p_other: otherUserId });
     if (!error) return { threadId: (data as string | null) ?? null, error: null };
+    // The database asks the same question as the guard above, and has the last word.
+    if (isDmRefusal(error)) return { threadId: null, error: new Error(DM_NOT_ALLOWED) };
     if (rpcMissing(error, "get_or_create_dm_thread")) {
       return {
         threadId: null,
@@ -144,10 +146,15 @@ export async function sendDmMessage(threadId: string, body: string, clientId?: s
   if (error && isDuplicateSend(error)) return { data: null, error: null, duplicate: true };
   return {
     data: (data as DmMessageRow) ?? null,
-    error: error ? new Error(error.message) : null,
+    // A follow that ended, or a request not yet accepted: say what would let them talk.
+    error: error ? new Error(isDmRefusal(error) ? DM_NOT_ALLOWED : error.message) : null,
     duplicate: false,
   };
 }
+
+const DM_NOT_ALLOWED =
+  "You can message after you follow each other or play a game together. Tap Follow on their profile or join a shared game first.";
+
 
 export function subscribeDmMessages(args: {
   threadId: string;

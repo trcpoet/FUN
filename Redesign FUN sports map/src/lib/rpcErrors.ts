@@ -168,3 +168,12 @@ export function mapAuthError(message: string): string {
   }
   return message;
 }
+
+/**
+ * The database refused a DM — the two have no accepted follow and no game together (`can_dm`,
+ * checked when a thread is made and on every message). Not a failure to retry.
+ */
+export function isDmRefusal(err: RpcErrorLike | null | undefined): boolean {
+  if (!err) return false;
+  return err.code === "42501" || /row-level security|not_allowed/i.test(err.message ?? "");
+}

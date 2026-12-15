@@ -9,6 +9,17 @@ against what the member can see, however it arrives; `set_feed_save` replaces th
 "remove", so a retry can't undo it; and the Saved read returns each game's length. See
 `MIGRATION_ORDER.md`.
 
+## 2026-12-14 — A follow counts once it is accepted
+
+`20261214090000_follows_accepted_only.sql` — applied to production 2026-12-14. The 2 accepted
+follows of now-private players were set back to pending for re-approval.
+
+A request to follow a private player no longer opens their friends-only notes and games, their
+close-friends location or their DMs before they accept; and a follow can be made only through
+`request_follow`, so approval can't be skipped by writing the row directly. DMs are checked where
+they are written (a new thread, every new message), and nobody can add themselves to someone
+else's thread. Two audits to run first are in `MIGRATION_ORDER.md`.
+
 ## 2026-12-13 — The feed, a page at a time, with authors; saved posts
 
 `20261213100000_feed_saves.sql`, `20261213110000_get_feed_page.sql`.
@@ -19,6 +30,7 @@ counts and whether you saved it — one read where there were four plus three pe
 decides "Following" on the server. `feed_saves` holds the saves (photos and games only: notes
 and statuses end on their own). Both additive and security invoker, applied to production 2026-12-13; a
 client without them falls back to `get_unified_feed`. See `MIGRATION_ORDER.md`.
+
 
 ## 2026-12-11 — Every venue within the radius, not the nearest 1,000
 
