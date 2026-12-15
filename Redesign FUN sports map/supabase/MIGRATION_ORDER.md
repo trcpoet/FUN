@@ -884,7 +884,7 @@ is done.
   After applying: one overload, security invoker, `authenticated` execute only,
   `get_unified_feed` unchanged; over `/rest/v1` a guest gets 401/42501.
 
-- **`20261214100000_feed_saves_hardening.sql` — ⏳ NOT APPLIED** (waiting for Tahsin's explicit OK).
+- **`20261214100000_feed_saves_hardening.sql` — ✅ APPLIED 2026-12-14** (after Tahsin's explicit OK).
   From CodeRabbit's review of #49. (1) Grants: Supabase's default privileges had left
   `authenticated` with update, truncate, references, trigger and maintain on `feed_saves`, and the
   `for all` write policy let a member repoint a save at any id; now select/insert/delete only, and
@@ -899,6 +899,13 @@ is done.
   twice each leaves one/zero rows; an invisible post refused by direct insert and by the RPC; a
   visible one inserts; update and truncate refused; the toggle still works; the read carries
   `duration_minutes`; `anon` can neither call it nor read the table.
+  Dry-run on production in a rolled-back transaction, as a signed-in stand-in with no rows: the
+  Saved read answers; saving an unknown game and inserting an unknown post are both refused
+  (`not_found`); update and truncate refused. Production held 0 saves. Applied and ledgered.
+  After applying: `authenticated` has select/insert/delete only and `anon` nothing; policies read
+  own / insert own / delete own; the trigger is in place; `set_feed_save` and `get_my_saved_feed`
+  (one overload, with `duration_minutes`) are executable by `authenticated` only; over `/rest/v1`
+  a guest gets 401/42501 from both.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 

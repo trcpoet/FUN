@@ -1,8 +1,8 @@
 # Schema changelog
 
-## 2026-12-14 — Saves: tighter grants, checked at the write, set not toggle (not applied yet)
+## 2026-12-14 — Saves: tighter grants, checked at the write, set not toggle
 
-`20261214100000_feed_saves_hardening.sql` — **not applied**.
+`20261214100000_feed_saves_hardening.sql` — applied to production 2026-12-14.
 
 `feed_saves` gives members only what the client uses (read, save, unsave); every save is checked
 against what the member can see, however it arrives; `set_feed_save` replaces the toggle for
