@@ -314,7 +314,19 @@ export type {
 
 let missingUnifiedFeedUntilMs = 0;
 
-export type UnifiedFeedItem =
+/**
+ * What `get_feed_page` adds to a row: who posted it, and whether you saved it. Absent on rows
+ * from the older reads (`get_unified_feed`, `get_live_nearby`), which is why they are optional.
+ */
+export type UnifiedFeedExtras = {
+  author_name?: string | null;
+  author_avatar_url?: string | null;
+  saved_by_me?: boolean;
+};
+
+export type UnifiedFeedItem = UnifiedFeedItemBase & UnifiedFeedExtras;
+
+type UnifiedFeedItemBase =
   | {
       kind: "note";
       id: string;
@@ -688,6 +700,30 @@ export async function fetchFeedMediaPosts(params: {
   return { data: filtered.slice(0, cap), error: null };
 }
 
+/** Who posted something: a name and a picture, for the feed's author rows. */
+export type ProfileSummary = { id: string; name: string | null; avatarUrl: string | null };
+
+/**
+ * Names and pictures for a batch of profiles, in one read.
+ *
+ * `get_unified_feed` returns `created_by` and nothing else about the author, so the feed asks
+ * for the people on screen together — the same lookup `fetchFeedMediaPosts` does for photos,
+ * and readable for the same reason: the feed is for members, and profiles are `to
+ * authenticated`. Capped so a long scroll never turns into one enormous `in (...)`.
+ */
+export async function fetchProfileSummaries(ids: string[]): Promise<{ data: ProfileSummary[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const unique = [...new Set(ids.filter(Boolean))].slice(0, 200);
+  if (unique.length === 0) return { data: [], error: null };
+  const { data, error } = await supabase.from("profiles").select("id, display_name, avatar_url").in("id", unique);
+  if (error) return { data: [], error: new Error(error.message) };
+  const rows = (data ?? []) as { id: string; display_name?: string | null; avatar_url?: string | null }[];
+  return {
+    data: rows.map((r) => ({ id: r.id, name: r.display_name ?? null, avatarUrl: r.avatar_url ?? null })),
+    error: null,
+  };
+}
+
 /** @deprecated Use `fetchFeedMediaPosts({ scope: "public" })`. Thin wrapper for existing callers. */
 export function fetchPublicFeedMediaPosts(params: {
   limit?: number;
@@ -696,7 +732,7 @@ export function fetchPublicFeedMediaPosts(params: {
   return fetchFeedMediaPosts({ ...params, scope: "public" });
 }
 
-/** Single chronological stream: unified RPC rows + media posts (Explore tab “Global network”). */
+/** Single chronological stream: unified RPC rows + media posts (the feed's For you). */
 export type GlobalNetworkItem =
   | { type: "unified"; item: UnifiedFeedItem }
   | { type: "media"; item: FeedMediaPostRow; variant: "post" | "reel" };
@@ -719,6 +755,219 @@ export function mergeGlobalNetworkChronological(
     return tb - ta;
   });
   return merged;
+}
+
+// —— The paged feed (`get_feed_page`) ——
+
+export type FeedScope = "for_you" | "following" | "notes";
+
+/** Where the next page starts: the last row's created_at and id. */
+export type FeedCursor = { before: string; beforeId: string };
+
+/** One page of posts, ready for the feed's cards, and where the next one starts (null: the end). */
+export type FeedPage = { items: GlobalNetworkItem[]; cursor: FeedCursor | null };
+
+type FeedPageRow = {
+  kind: "note" | "game" | "status" | "media";
+  id: string;
+  created_at: string;
+  lat: number | null;
+  lng: number | null;
+  title: string | null;
+  body: string | null;
+  sport: string | null;
+  visibility: string | null;
+  comment_count: number;
+  created_by: string | null;
+  like_count: number;
+  liked_by_me: boolean;
+  game: FeedGameMeta | null;
+  storage_path: string | null;
+  author_name: string | null;
+  author_avatar_url: string | null;
+  saved_by_me: boolean;
+  /** Notes only. */
+  expires_at?: string | null;
+};
+
+/** A `get_feed_page` row as the item its card already renders. */
+export function feedPageRowToItem(row: FeedPageRow): GlobalNetworkItem {
+  if (row.kind === "media") {
+    const item: FeedMediaPostRow = {
+      id: row.id,
+      user_id: row.created_by ?? "",
+      body: row.body,
+      storage_path: row.storage_path ?? "",
+      created_at: row.created_at,
+      visibility: (row.visibility as FeedMediaPostRow["visibility"]) ?? "public",
+      authorName: row.author_name,
+      authorAvatarUrl: row.author_avatar_url,
+      engagement: { likeCount: row.like_count, commentCount: row.comment_count, likedByMe: row.liked_by_me },
+      savedByMe: row.saved_by_me,
+    };
+    return { type: "media", item, variant: feedMediaVariantFromPath(item.storage_path) };
+  }
+  return { type: "unified", item: row as unknown as UnifiedFeedItem };
+}
+
+/** The next page starts after the last row — unless this page came up short, which is the end. */
+export function feedPageCursor(rows: readonly { created_at: string; id: string }[], limit: number): FeedCursor | null {
+  if (rows.length < limit || rows.length === 0) return null;
+  const last = rows[rows.length - 1]!;
+  return { before: last.created_at, beforeId: last.id };
+}
+
+/**
+ * One page of the feed: notes, games, statuses and photos, newest first, with authors, counts
+ * and your saves on every row (see `20261213110000_get_feed_page.sql`).
+ *
+ * Until that migration is live, the older reads answer instead — the first page only, with
+ * authors looked up separately — so the client can ship before or after the function.
+ */
+export async function fetchFeedPage(params: {
+  lat: number;
+  lng: number;
+  scope: FeedScope;
+  cursor?: FeedCursor | null;
+  limit?: number;
+}): Promise<{ data: FeedPage; error: Error | null }> {
+  const empty: FeedPage = { items: [], cursor: null };
+  if (!supabase) return { data: empty, error: new Error("Supabase not configured") };
+  const limit = params.limit ?? 20;
+  const { data, error } = await retryTransient(() =>
+    supabase!.rpc("get_feed_page", {
+      p_lat: params.lat,
+      p_lng: params.lng,
+      p_scope: params.scope,
+      p_before: params.cursor?.before ?? null,
+      p_before_id: params.cursor?.beforeId ?? null,
+      p_limit: limit,
+    }),
+  );
+  if (error && isMissingRpc(error)) {
+    if (params.cursor) return { data: empty, error: null };
+    return legacyFeedPage(params.lat, params.lng, params.scope);
+  }
+  if (error) return { data: empty, error: new Error(error.message || "Couldn't load the feed.") };
+  const rows = (data as FeedPageRow[] | null) ?? [];
+  return { data: { items: rows.map(feedPageRowToItem), cursor: feedPageCursor(rows, limit) }, error: null };
+}
+
+/** The feed before `get_feed_page`: one window of the older reads, merged, with authors attached. */
+async function legacyFeedPage(lat: number, lng: number, scope: FeedScope): Promise<{ data: FeedPage; error: Error | null }> {
+  let items: GlobalNetworkItem[];
+  if (scope === "notes") {
+    const live = await fetchLiveNearby({ lat, lng });
+    if (live.error) return { data: { items: [], cursor: null }, error: live.error };
+    items = live.data.filter((it) => it.kind === "note").map((item) => ({ type: "unified" as const, item }));
+  } else {
+    const [unified, media] = await Promise.all([
+      fetchUnifiedFeed({ lat, lng }),
+      fetchFeedMediaPosts({ scope: "personal", limit: 28 }),
+    ]);
+    if (unified.error) return { data: { items: [], cursor: null }, error: unified.error };
+    // A failed half is a failed page, never a smaller one: it would be cached as the feed.
+    if (media.error) return { data: { items: [], cursor: null }, error: media.error };
+    items = mergeGlobalNetworkChronological(unified.data, media.data);
+    if (scope === "following") {
+      const followed = await fetchMyFollowedIds();
+      // An unknown follow list is not an empty one: filtering by it would empty the tab.
+      if (followed.error) return { data: { items: [], cursor: null }, error: followed.error };
+      items = items.filter((row) =>
+        row.type === "media" ? followed.data.has(row.item.user_id) : row.item.created_by != null && followed.data.has(row.item.created_by),
+      );
+    }
+  }
+  const ids = [...new Set(items.flatMap((row) => (row.type === "unified" && row.item.created_by ? [row.item.created_by] : [])))];
+  const { data: people } = await fetchProfileSummaries(ids);
+  const byId = new Map(people.map((p) => [p.id, p]));
+  for (const row of items) {
+    if (row.type !== "unified" || !row.item.created_by) continue;
+    const p = byId.get(row.item.created_by);
+    row.item = { ...row.item, author_name: p?.name ?? null, author_avatar_url: p?.avatarUrl ?? null };
+  }
+  return { data: { items, cursor: null }, error: null };
+}
+
+// —— Saved posts and games (`feed_saves`) ——
+
+/** Save or unsave a photo or a game. Resolves to whether it is saved now. */
+export async function toggleFeedSave(kind: "media" | "game", id: string): Promise<{ saved: boolean | null; error: Error | null }> {
+  if (!supabase) return { saved: null, error: new Error("Supabase not configured") };
+  const { data, error } = await supabase.rpc("toggle_feed_save", { p_kind: kind, p_id: id });
+  // The feed's cached pages carry saved_by_me; the next read should ask again.
+  expireFeed();
+  if (error) {
+    const missing = isMissingRpc(error);
+    return { saved: null, error: new Error(missing ? "Saving posts isn't available yet." : error.message) };
+  }
+  return { saved: Boolean(data), error: null };
+}
+
+/**
+ * Make a photo or a game saved, or not — the state asked for, whatever it was before.
+ *
+ * Unlike a toggle, sending it twice is harmless: a retry after a lost response, or a remove
+ * of something another device already removed, can't flip it back. Before `set_feed_save` is
+ * deployed this falls back to the toggle, toggling again if the first one went the wrong way.
+ */
+export async function setFeedSave(
+  kind: "media" | "game",
+  id: string,
+  saved: boolean,
+  /** The account that asked. The fallback's calls stop if someone else is signed in by then. */
+  expectUserId?: string | null,
+): Promise<{ saved: boolean | null; error: Error | null }> {
+  if (!supabase) return { saved: null, error: new Error("Supabase not configured") };
+  const { data, error } = await supabase.rpc("set_feed_save", { p_kind: kind, p_id: id, p_saved: saved });
+  if (!error) {
+    expireFeed();
+    return { saved: Boolean(data), error: null };
+  }
+  if (!isMissingRpc(error)) {
+    expireFeed();
+    return { saved: null, error: new Error(error.message) };
+  }
+  // Before `set_feed_save` is deployed: toggle, and toggle back if that went the wrong way —
+  // each call only while the account that asked is still the one signed in.
+  const switched = async () => expectUserId != null && (await getAuthUserIdCached()) !== expectUserId;
+  const changed = { saved: null, error: new Error("You're signed in as someone else now.") };
+  if (await switched()) return changed;
+  const first = await toggleFeedSave(kind, id);
+  if (first.error || first.saved === saved) return first;
+  if (await switched()) return changed;
+  return toggleFeedSave(kind, id);
+}
+
+export type SavedFeedItem = {
+  item_kind: "media" | "game";
+  item_id: string;
+  saved_at: string;
+  created_at: string;
+  title: string | null;
+  body: string | null;
+  sport: string | null;
+  storage_path: string | null;
+  starts_at: string | null;
+  location_label: string | null;
+  created_by: string | null;
+  author_name: string | null;
+  author_avatar_url: string | null;
+  /** A game's length. Absent before the read that carries it is deployed. */
+  duration_minutes?: number | null;
+};
+
+/** Your saved photos and games, newest save first; pass the last saved_at for the next page. */
+export async function fetchMySavedFeed(before: string | null, limit = 24): Promise<{ data: SavedFeedItem[]; error: Error | null }> {
+  if (!supabase) return { data: [], error: new Error("Supabase not configured") };
+  const { data, error } = await retryTransient(() =>
+    supabase!.rpc("get_my_saved_feed", { p_before: before, p_limit: limit }),
+  );
+  if (error) {
+    if (isMissingRpc(error)) return { data: [], error: null };
+    return { data: [], error: new Error(error.message || "Couldn't load your saved posts.") };
+  }
+  return { data: (data as SavedFeedItem[] | null) ?? [], error: null };
 }
 
 // —— Auth (email/password, OWASP-aligned) ——

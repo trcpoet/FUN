@@ -4,6 +4,7 @@ import { ArrowLeft, Heart, Minus, Plus, ShoppingBag } from "lucide-react";
 import { useGoBack } from "../../../hooks/useGoBack";
 import { useShopCartCount } from "../../../hooks/useShopCart";
 import { cn } from "../ui/utils";
+import { PageMapButton, PageMenuButton } from "../hud/PageHud";
 import { glassMessengerPage } from "../../styles/glass";
 
 export const SHOP_FOCUS =
@@ -103,17 +104,22 @@ export function ShopPage({
 
       <header className="sticky top-0 z-50 border-b border-white/[0.05] bg-black/50 backdrop-blur-2xl">
         <div className={cn("mx-auto flex items-center gap-3 px-4 py-3", widthClass)}>
-          <button
-            type="button"
-            onClick={goBack}
-            className={cn(
-              "flex size-11 shrink-0 items-center justify-center rounded-2xl border border-white/5 bg-white/[0.03] text-primary transition hover:bg-primary hover:text-primary-foreground active:scale-95",
-              SHOP_FOCUS,
-            )}
-            aria-label={backLabel}
-          >
-            <ArrowLeft className="size-5" aria-hidden />
-          </button>
+          {backTo === "/" ? (
+            // The storefront's way back is the world: the same Map button every page has.
+            <PageMapButton label={backLabel} />
+          ) : (
+            <button
+              type="button"
+              onClick={goBack}
+              className={cn(
+                "flex size-11 shrink-0 items-center justify-center rounded-2xl border border-white/5 bg-white/[0.03] text-primary transition hover:bg-primary hover:text-primary-foreground active:scale-95",
+                SHOP_FOCUS,
+              )}
+              aria-label={backLabel}
+            >
+              <ArrowLeft className="size-5" aria-hidden />
+            </button>
+          )}
           <div className="min-w-0 flex-1">
             {eyebrow ? (
               <p className="truncate text-[10px] font-bold uppercase tracking-widest text-slate-400">{eyebrow}</p>
@@ -126,6 +132,7 @@ export function ShopPage({
             {actions}
             {showSaved ? <SavedButton /> : null}
             <CartButton />
+            <PageMenuButton />
           </div>
         </div>
       </header>

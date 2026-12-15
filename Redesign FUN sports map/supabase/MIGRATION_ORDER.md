@@ -851,6 +851,39 @@ is done.
   Grapevine's 25 km box); over `/rest/v1/rpc/get_venues_near` a guest gets 200 with all 3,959
   Grapevine venues in one response (76 KB gzipped) and all 7,794 for LA Westside.
 
+- **`20261213100000_feed_saves.sql` — ✅ APPLIED 2026-12-13** (after Tahsin's explicit OK). Additive:
+  a table, two policies, three functions. `feed_saves (user_id, item_kind in ('media','game'),
+  item_id text, created_at)` — the photos/reels and games a member saved from the feed; RLS: read
+  and write own rows only, `anon` revoked. `toggle_feed_save(p_kind, p_id)` (security invoker:
+  only an item the caller can see can be saved; notes and statuses refused) and
+  `get_my_saved_feed(p_before, p_limit)` (inner-joins under the caller's RLS, so a deleted or
+  now-private item drops out). Execute: `authenticated`, `service_role`. Apply **before** the next.
+  Rehearsed on Homebrew Postgres 18 over `schema.sql`: save/unsave, saved_by_me, the saved list,
+  an invisible post and a note refused, another member reads none of the saves.
+  Dry-run on production in a rolled-back transaction, then applied and ledgered. After applying:
+  table with RLS on, both policies, both functions security invoker; `authenticated` may
+  execute, `anon` may not (and cannot read the table); over `/rest/v1` a guest gets 401/42501.
+
+- **`20261213110000_get_feed_page.sql` — ✅ APPLIED 2026-12-13** (after Tahsin's explicit OK).
+  Additive: one function. `get_feed_page(p_lat, p_lng, p_scope, p_before, p_before_id, p_limit)`
+  — notes, games, statuses and photos/reels, newest first, keyset-paged on `(created_at, id)`,
+  with author name/avatar, like/comment counts, liked_by_me, saved_by_me, a note's expires_at, and
+  `get_unified_feed`'s `game` jsonb. Scopes: `for_you`, `following` (accepted follows, decided
+  server-side), `notes` (live notes within 25 km). Security invoker: visibility is each table's
+  RLS; the game rules (not completed/cancelled, not ended, untimed 3 days, gender gate) are
+  copied from `get_unified_feed`. Execute: `authenticated`, `service_role`. `get_unified_feed`
+  stays for older clients, and the new client falls back to it while this file is missing.
+  Rehearsed on Homebrew Postgres 18 over `schema.sql` with seeded private/friends/expired/far
+  rows: non-media rows identical to `get_unified_feed`; media identical to what RLS shows;
+  paging two at a time reproduces the full order with no repeats; following = accepted only;
+  notes = live within 25 km; counts and authors right; `anon` refused.
+  Dry-run on production in a rolled-back transaction as a signed-in stand-in with no follows
+  (Hoboken and Grapevine): it runs under RLS, paging 10 at a time equals one 50-row call, and
+  its non-media rows equal `get_unified_feed`'s for the same window (both were nearly empty that
+  day: no live public notes, games or statuses); first page 80–370 ms. Applied and ledgered.
+  After applying: one overload, security invoker, `authenticated` execute only,
+  `get_unified_feed` unchanged; over `/rest/v1` a guest gets 401/42501.
+
 - **`20261214090000_follows_accepted_only.sql` — ✅ APPLIED 2026-12-14** (after Tahsin's explicit OK).
   **Follows.** Every "are these two connected?" check except `is_squad` read `user_follows`
   without `status`. So a follow request nobody had approved already opened:
@@ -951,6 +984,29 @@ is done.
   three game lists check eligibility and kept their execute grants. Over `/rest/v1` a guest gets
   401/42501 from the new functions and from a direct follow insert, while
   `get_guest_games_nearby` still answers 200.
+
+- **`20261214100000_feed_saves_hardening.sql` — ✅ APPLIED 2026-12-14** (after Tahsin's explicit OK).
+  From CodeRabbit's review of #49. (1) Grants: Supabase's default privileges had left
+  `authenticated` with update, truncate, references, trigger and maintain on `feed_saves`, and the
+  `for all` write policy let a member repoint a save at any id; now select/insert/delete only, and
+  the policy is split into insert own / delete own. (2) A `before insert` trigger
+  (`feed_saves_check_visible`, security invoker) refuses a save of a post or game the inserting
+  member can't see — direct inserts included, not only the RPCs. (3) `set_feed_save(p_kind, p_id,
+  p_saved)`: the state asked for, idempotent, so "Remove from saved" can't save it again on a retry.
+  (4) `get_my_saved_feed` is dropped and made again with `duration_minutes` (a new column changes
+  the return type). The client works before and after: it falls back to `toggle_feed_save` while
+  `set_feed_save` is missing and shows a game's start alone without a duration.
+  Rehearsed on Homebrew Postgres 18 (the `fun` copy used for the two files above): set true/false
+  twice each leaves one/zero rows; an invisible post refused by direct insert and by the RPC; a
+  visible one inserts; update and truncate refused; the toggle still works; the read carries
+  `duration_minutes`; `anon` can neither call it nor read the table.
+  Dry-run on production in a rolled-back transaction, as a signed-in stand-in with no rows: the
+  Saved read answers; saving an unknown game and inserting an unknown post are both refused
+  (`not_found`); update and truncate refused. Production held 0 saves. Applied and ledgered.
+  After applying: `authenticated` has select/insert/delete only and `anon` nothing; policies read
+  own / insert own / delete own; the trigger is in place; `set_feed_save` and `get_my_saved_feed`
+  (one overload, with `duration_minutes`) are executable by `authenticated` only; over `/rest/v1`
+  a guest gets 401/42501 from both.
 
 ## Resolved 2026-09-28 — anonymous sign-ins were enabled
 

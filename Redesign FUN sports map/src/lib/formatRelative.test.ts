@@ -44,19 +44,16 @@ describe("formatRelativeShort", () => {
     expect(formatRelativeShort("not-a-date")).toBeNull();
   });
 
-  describe('"just now" threshold (sec < 45)', () => {
+  describe('"just now" threshold (sec < 60)', () => {
     it("returns 'just now' for 0 seconds ago", () => {
       expect(formatRelativeShort(isoAgo(0))).toBe("just now");
     });
     it("returns 'just now' for 30 seconds ago", () => {
       expect(formatRelativeShort(isoAgo(30 * SEC))).toBe("just now");
     });
-    it("returns 'just now' at 44 seconds (still < 45)", () => {
-      expect(formatRelativeShort(isoAgo(44 * SEC))).toBe("just now");
-    });
-    it("crosses to minutes at exactly 45 seconds -> '0m ago'", () => {
-      // sec = round(45) = 45, not < 45; min = floor(45/60) = 0
-      expect(formatRelativeShort(isoAgo(45 * SEC))).toBe("0m ago");
+    it("stays 'just now' through 59 seconds — never '0m ago'", () => {
+      expect(formatRelativeShort(isoAgo(45 * SEC))).toBe("just now");
+      expect(formatRelativeShort(isoAgo(59 * SEC))).toBe("just now");
     });
   });
 

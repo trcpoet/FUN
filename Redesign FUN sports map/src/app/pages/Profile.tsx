@@ -81,7 +81,7 @@ class ProfileSettingsErrorBoundary extends React.Component<
 
 export default function Profile() {
   const { user } = useAuth();
-  const { displayName, avatarUrl, updateProfile, refetch, athleteProfile, gender, loading } = useMyProfile();
+  const { displayName, avatarUrl, updateProfile, refetch, athleteProfile, gender, loading, ready: profileReady } = useMyProfile();
   const { stats } = useUserStats();
   const { notifications, markRead } = useNotifications({ limit: 12 });
   const isMobile = useIsMobile();
@@ -250,6 +250,22 @@ export default function Profile() {
     setAddFeedOpen(true);
   };
 
+  // The feed's composer sends people here to post a photo (`?compose=photo`), where the upload
+  // and the profile grid already live; open the dialog once and drop the flag. Not before the
+  // profile is in hand: the dialog saves into it, and saving into the empty default would
+  // replace everything on the profile with the one new post.
+  useEffect(() => {
+    if (!profileReady) return;
+    const qs = new URLSearchParams(location.search);
+    const compose = qs.get("compose");
+    if (compose !== "photo" && compose !== "reel") return;
+    setAddFeedKind(compose === "reel" ? "reel" : "post");
+    setAddFeedOpen(true);
+    qs.delete("compose");
+    navigate({ pathname: location.pathname, search: qs.toString() ? `?${qs.toString()}` : "" }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search, profileReady]);
+
   return (
     <div className="min-h-screen w-full bg-[#050505] text-white selection:bg-primary selection:text-white">
       {/* Dynamic Background Elements */}
@@ -260,6 +276,7 @@ export default function Profile() {
 
       <ProfileHubHeader
         onBack={() => navigate("/")}
+        menuPlayer={{ name: displayName, avatarUrl, favoriteSport: athleteProfile.favoriteSport ?? null }}
         onOpenSettings={() => {
           navigate("/profile?settings=1");
           setEditOpen(true);

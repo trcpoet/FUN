@@ -79,12 +79,21 @@ export function UnreadProvider({ children }: { children: ReactNode }) {
   /** Bumped when the localStorage store changes, only while falling back. */
   const [localTick, setLocalTick] = useState(0);
 
+  // Who the counts are for right now. A refresh that started under another session (a sign-out,
+  // or a switch of account) lands after the change and must not paint that account's counts.
+  const sessionRef = useRef(userId);
+  useEffect(() => {
+    sessionRef.current = userId;
+  }, [userId]);
+
   const refresh = useCallback(() => {
     if (!userId) {
       setCounts(new Map());
       return;
     }
+    const forUser = userId;
     void fetchMyUnreadCounts().then(({ data, missing }) => {
+      if (sessionRef.current !== forUser) return;
       setFallback(missing);
       if (missing) return;
       const next = new Map<string, Entry>();

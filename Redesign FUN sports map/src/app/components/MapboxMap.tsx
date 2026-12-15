@@ -324,6 +324,8 @@ type MapboxMapProps = {
   centerOnUserTrigger?: number;
   /** True while OpenStreetMap (Overpass) venue fetch is in progress. */
   onVenuesFetchLoadingChange?: (loading: boolean) => void;
+  /** The venues the map just drew (after the court filter), for the HUD's Nearby tracker. */
+  onVenuesChange?: (venues: SportsVenueGeoJSON) => void;
   /** Incremented every minute so game pin labels refresh (countdown / expiry). */
   mapMinuteEpoch?: number;
   /** When true, skip starting venue Overpass/DB fetches (e.g. messenger open) so chat APIs get bandwidth. */
@@ -376,6 +378,7 @@ export function MapboxMap(props: MapboxMapProps) {
     onEditGame,
     centerOnUserTrigger,
     onVenuesFetchLoadingChange,
+    onVenuesChange,
     mapMinuteEpoch = 0,
     pauseVenueFetch = false,
     venueFetchEnabled = true,
@@ -537,6 +540,8 @@ export function MapboxMap(props: MapboxMapProps) {
   const lastWipedSearchEpochRef = useRef(0);
   const onVenuesFetchLoadingChangeRef = useRef(onVenuesFetchLoadingChange);
   onVenuesFetchLoadingChangeRef.current = onVenuesFetchLoadingChange;
+  const onVenuesChangeRef = useRef(onVenuesChange);
+  onVenuesChangeRef.current = onVenuesChange;
 
   gamesRef.current = games;
   notesRef.current = notes;
@@ -1153,6 +1158,13 @@ export function MapboxMap(props: MapboxMapProps) {
     },
     [],
   );
+
+  // A venue chosen from outside the map (the Nearby tracker, a deep link) replaces an open game
+  // panel, exactly as tapping its pin does — two panels at once would leave the game behind the
+  // venue, to reappear when the venue closes.
+  useEffect(() => {
+    if (selectedVenue) setEventPopup(null);
+  }, [selectedVenue?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // —— Venue selection: center map on venue when sheet opens ——
   useEffect(() => {
@@ -3075,7 +3087,15 @@ export function MapboxMap(props: MapboxMapProps) {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
     lastWipedSearchEpochRef.current = mapSearchEpoch;
+    // Forget the old area everywhere it is kept, not just on screen: the source-update effect
+    // repaints from `venueEnrichedRef` whenever notes or games change, so leaving it set would
+    // bring the old venues back before the new ones land. The epoch re-derives the anchors that
+    // notes and games attach to, now from nothing.
     venueClustersRef.current = [];
+    venueEnrichedRef.current = null;
+    setVenuePointsEpoch((e) => e + 1);
+    // The tracker ranks what the map holds; it holds nothing now, until the new area arrives.
+    onVenuesChangeRef.current?.({ type: "FeatureCollection", features: [] });
     if (venueGlLayersReady(map)) {
       (map.getSource(SRC_VENUE_POINTS) as import("mapbox-gl").GeoJSONSource).setData({
         type: "FeatureCollection",
@@ -3123,6 +3143,7 @@ export function MapboxMap(props: MapboxMapProps) {
         // bumped so the note↔venue matching memo re-runs against the new venue list.
         venueEnrichedRef.current = enriched;
         setVenuePointsEpoch((e) => e + 1);
+        onVenuesChangeRef.current?.(enriched);
 
         const beforeGames = mapInstance.getLayer(L_GAME_CLUSTERS) ? L_GAME_CLUSTERS : undefined;
         const pointFilter: import("mapbox-gl").Expression = ["!", ["has", "point_count"]];

@@ -37,6 +37,7 @@ const GuestProfile = lazy(() => import("./app/pages/GuestProfile.tsx"));
 const PublicProfile = lazy(() => import("./app/pages/PublicProfile.tsx"));
 const Feed = lazy(() => import("./app/pages/Feed.tsx"));
 const RecommendedGames = lazy(() => import("./app/pages/RecommendedGames.tsx"));
+const SavedPosts = lazy(() => import("./app/pages/SavedPosts.tsx"));
 const PopularVenues = lazy(() => import("./app/pages/PopularVenues.tsx"));
 const VenuePage = lazy(() => import("./app/pages/VenuePage.tsx"));
 const RedeemInvite = lazy(() => import("./app/pages/RedeemInvite.tsx"));
@@ -274,16 +275,20 @@ root.render(
               }
             />
             <Route
-              path="/feed/venues"
+              path="/feed/saved"
               element={
                 <RequireMember
-                  title="Popular venues are for players"
-                  body="This ranks courts by what players are actually doing there. Every venue is still on the map."
+                  title="Saved posts are for players"
+                  body="Save photos and games from the feed and they wait for you here, on every device."
                 >
-                  <PopularVenues />
+                  <SavedPosts />
                 </RequireMember>
               }
             />
+            {/* Venues are public and games come through the guest-safe read, so Nearby needs no
+                account; saving a venue asks for one at the tap. The old path still lands here. */}
+            <Route path="/nearby" element={<PopularVenues />} />
+            <Route path="/feed/venues" element={<Navigate to="/nearby" replace />} />
             <Route
               path="/athlete/:userId"
               element={

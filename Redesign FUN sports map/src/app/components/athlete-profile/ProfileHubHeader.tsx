@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { Bell, Globe, Settings, ChevronLeft, ChevronRight } from "lucide-react";
+import { Bell, Settings, ChevronLeft, ChevronRight } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { cn } from "../ui/utils";
+import { PageMapButton, PageMenuButton } from "../hud/PageHud";
 import type { NotificationRow } from "../../../lib/supabase";
 import { Badge } from "../ui/badge";
 import { notificationHref, notificationLabel } from "../../../lib/notificationText";
@@ -24,6 +25,8 @@ type Props = {
   unreadCount?: number;
   onMarkRead?: (id: string) => void;
   className?: string;
+  /** Your profile as this page shows it, so the menu matches after a save here. */
+  menuPlayer?: { name: string | null; avatarUrl: string | null; favoriteSport: string | null };
 };
 
 export function ProfileHubHeader({
@@ -34,6 +37,7 @@ export function ProfileHubHeader({
   unreadCount = 0,
   onMarkRead,
   className,
+  menuPlayer,
 }: Props) {
   const navigate = useNavigate();
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -48,17 +52,23 @@ export function ProfileHubHeader({
         <div className="flex h-14 items-center justify-between gap-4">
           {/* Left: Back to Map */}
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onBack}
-              className="flex size-9 items-center justify-center rounded-2xl bg-white/[0.03] border border-white/5 text-primary transition-all hover:bg-primary hover:text-primary-foreground hover:scale-110 active:scale-95"
-              aria-label={backTo === "map" ? "Back to map" : "Back"}
-            >
-              {backTo === "map" ? <Globe className="size-5" /> : <ChevronLeft className="size-5" />}
-            </button>
-            <span className="hidden sm:block text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
-              {backTo === "map" ? "Map View" : "Back"}
-            </span>
+            {backTo === "map" ? (
+              <PageMapButton onClick={onBack} />
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="flex size-9 items-center justify-center rounded-2xl bg-white/[0.03] border border-white/5 text-primary transition-all hover:bg-primary hover:text-primary-foreground hover:scale-110 active:scale-95"
+                  aria-label="Back"
+                >
+                  <ChevronLeft className="size-5" />
+                </button>
+                <span className="hidden sm:block text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
+                  Back
+                </span>
+              </>
+            )}
           </div>
 
           {/* Center: Brand (Hidden on small mobile if needed, but here we keep it) */}
@@ -162,6 +172,7 @@ export function ProfileHubHeader({
                 <Settings className="size-5" />
               </button>
             ) : null}
+            <PageMenuButton player={menuPlayer} />
           </div>
         </div>
       </div>
