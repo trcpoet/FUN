@@ -291,8 +291,10 @@ export function StatusFeedCard(props: {
   item: Extract<UnifiedFeedItem, { kind: "status" }>;
   currentUserId?: string | null;
   onInvalidate?: () => void;
+  /** Inside the feed's post frame, which already says who and when: no box, no meta line. */
+  bare?: boolean;
 }) {
-  const { item, currentUserId, onInvalidate } = props;
+  const { item, currentUserId, onInvalidate, bare = false } = props;
   const [deleteBusy, setDeleteBusy] = useState(false);
   const isOwner = Boolean(currentUserId && item.created_by && currentUserId === item.created_by);
   const statusId = item.id;
@@ -319,8 +321,8 @@ export function StatusFeedCard(props: {
   };
 
   return (
-    <article className="flex min-w-0 flex-col gap-3 rounded-xl bg-surface-1 p-5">
-      <MetaLine icon={Quote}>Status · {relTime(item.created_at)}</MetaLine>
+    <article className={cn("flex min-w-0 flex-col gap-3", !bare && "rounded-xl bg-surface-1 p-5")}>
+      {bare ? null : <MetaLine icon={Quote}>Status · {relTime(item.created_at)}</MetaLine>}
       <p className="whitespace-pre-wrap break-words font-display text-xl font-semibold leading-snug text-white">
         {item.body}
       </p>
@@ -356,8 +358,10 @@ export function MediaFeedCard(props: {
   item: FeedMediaPostRow;
   variant: "post" | "reel";
   onOpenProfile?: () => void;
+  /** Inside the feed's post frame, which already leads with the author. */
+  hideAuthor?: boolean;
 }) {
-  const { item, variant, onOpenProfile } = props;
+  const { item, variant, onOpenProfile, hideAuthor = false } = props;
   const url = feedMediaPublicUrl(item.storage_path);
   const isVideo = feedMediaLooksVideo(item.storage_path, url);
   const label = variant === "reel" ? "Reel" : "Photo";
@@ -404,6 +408,7 @@ export function MediaFeedCard(props: {
         </div>
       </div>
 
+      {hideAuthor ? null : (
       <button
         type="button"
         onClick={onOpenProfile}
@@ -422,6 +427,7 @@ export function MediaFeedCard(props: {
           <span className="text-slate-200">{author}</span> · {relTime(item.created_at)}
         </span>
       </button>
+      )}
 
       {item.body?.trim() ? (
         <p className="whitespace-pre-wrap break-words font-display text-lg font-semibold leading-snug text-white">
@@ -429,7 +435,7 @@ export function MediaFeedCard(props: {
         </p>
       ) : null}
 
-      <PostEngagementBar postId={item.id} shareUrl={url} caption={item.body} />
+      <PostEngagementBar postId={item.id} shareUrl={url} caption={item.body} initial={item.engagement} />
     </article>
   );
 }

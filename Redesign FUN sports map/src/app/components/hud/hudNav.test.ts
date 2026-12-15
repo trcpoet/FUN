@@ -15,9 +15,9 @@ describe("hudItemsFor", () => {
 
   it("hides account-only items from guests but keeps the gated ones visible", () => {
     const guest = hudItemsFor(true);
-    expect(guest.secondary.map((i) => i.id)).toEqual(["messages", "settings"]);
+    expect(guest.secondary.map((i) => i.id)).toEqual(["messages", "saved", "settings"]);
     expect(guest.primary.map((i) => i.id)).toContain("feed");
-    expect(hudItemsFor(false).secondary.map((i) => i.id)).toEqual(["messages", "alerts", "settings"]);
+    expect(hudItemsFor(false).secondary.map((i) => i.id)).toEqual(["messages", "saved", "alerts", "settings"]);
   });
 });
 
@@ -54,6 +54,11 @@ describe("resolveHudAction", () => {
       kind: "navigate",
       to: MAP_INBOX_PATH,
     });
+  });
+
+  it("opens Saved for members and asks a guest to sign in for it", () => {
+    expect(resolveHudAction("saved", { isGuest: false, surface: "map" })).toEqual({ kind: "navigate", to: "/feed/saved" });
+    expect(resolveHudAction("saved", { isGuest: true, surface: "page" })).toEqual({ kind: "gate", action: "save", returnTo: "/feed/saved" });
   });
 
   it("says Train is coming rather than opening an empty screen", () => {

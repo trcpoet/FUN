@@ -878,9 +878,14 @@ export default function App() {
    * the map with a hint. Uses the viewer's own position, which is the only spot
    * this link can mean.
    */
+  const hostHandledRef = useRef<string | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get("host") !== "1") return;
+    // `?host=1` opens the create sheet for a game, `?host=note` for a map note (the feed's composer).
+    const hostKind = params.get("host");
+    if (hostKind !== "1" && hostKind !== "note") return;
+    // Once per link: a new position must not open the sheet a second time.
+    if (hostHandledRef.current === location.key) return;
     const strip = () => {
       params.delete("host");
       navigate(
@@ -888,13 +893,22 @@ export default function App() {
         { replace: true },
       );
     };
-    const here = realUserCoordsRef.current;
+    const here = userCoords ?? lastKnownCoords ?? null;
     if (!here) {
+      // No fix yet: keep the request, and this runs again when one arrives. Only when the
+      // position can't be had does the link give up — and then it says why.
+      if (!locationError) return;
+      hostHandledRef.current = location.key;
+      toast(hostKind === "note" ? "Couldn't drop a note here" : "Couldn't start a game here", {
+        description: "Turn on location — a note and a game are pinned where you are.",
+      });
       strip();
       return;
     }
+    hostHandledRef.current = location.key;
     void (async () => {
-      if (!(await ensureSession("create"))) {
+      // A guest signs in and comes back to this same request, which then opens the sheet.
+      if (!(await ensureSession(hostKind === "note" ? "note" : "create", `/?host=${hostKind}`))) {
         strip();
         return;
       }
@@ -902,11 +916,11 @@ export default function App() {
       setCreateGameLocationLabel(null);
       setCreateGameSource("here");
       setCreateFromVenue(null);
-      setCreateGameKind("game");
+      setCreateGameKind(hostKind === "note" ? "note" : "game");
       setCreateGameOpen(true);
       strip();
     })();
-  }, [location.pathname, location.search, navigate, ensureSession]);
+  }, [location.pathname, location.search, location.key, navigate, ensureSession, userCoords, lastKnownCoords, locationError]);
 
 
   const reloadJoinedGameIds = useCallback(async () => {

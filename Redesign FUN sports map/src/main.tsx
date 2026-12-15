@@ -37,6 +37,7 @@ const GuestProfile = lazy(() => import("./app/pages/GuestProfile.tsx"));
 const PublicProfile = lazy(() => import("./app/pages/PublicProfile.tsx"));
 const Feed = lazy(() => import("./app/pages/Feed.tsx"));
 const RecommendedGames = lazy(() => import("./app/pages/RecommendedGames.tsx"));
+const SavedPosts = lazy(() => import("./app/pages/SavedPosts.tsx"));
 const PopularVenues = lazy(() => import("./app/pages/PopularVenues.tsx"));
 const VenuePage = lazy(() => import("./app/pages/VenuePage.tsx"));
 const RedeemInvite = lazy(() => import("./app/pages/RedeemInvite.tsx"));
@@ -270,6 +271,17 @@ root.render(
                   body="We match games to your sports, level and week once you have a profile. Browse the map meanwhile."
                 >
                   <RecommendedGames />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="/feed/saved"
+              element={
+                <RequireMember
+                  title="Saved posts are for players"
+                  body="Save photos and games from the feed and they wait for you here, on every device."
+                >
+                  <SavedPosts />
                 </RequireMember>
               }
             />

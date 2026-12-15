@@ -64,7 +64,7 @@ const COPY: Record<SignInGateAction, { title: string; body: string }> = {
   },
   save: {
     title: "Create an account to save this",
-    body: "Saved gear follows you to any phone you sign in on.",
+    body: "What you save — gear, courts, posts and games — follows you to any phone you sign in on.",
   },
   checkout: {
     title: "Create an account to check out",
