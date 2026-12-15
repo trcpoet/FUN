@@ -51,11 +51,28 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<FeedPostVisibility>("public");
+  /**
+   * What the feed already has, once the share went through. A retry then only finishes the
+   * profile, with these words and this audience: editing them would leave the feed post saying
+   * one thing and the profile another.
+   */
+  const [published, setPublished] = useState<{ text: string; visibility: FeedPostVisibility } | null>(null);
+  /** Nothing changes while a post is on its way, or after the feed has it. */
+  const locked = saving || published != null;
 
   const [squareCrop, setSquareCrop] = useState(true);
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const croppedPixelsRef = useRef<Area | null>(null);
+  /**
+   * How far this upload got. "Try again" picks up from there: the file is not uploaded twice,
+   * the post does not reach the feed twice, and the profile does not get a second copy.
+   */
+  const progressRef = useRef<{
+    file: File;
+    uploaded?: { url: string; path: string | null; mediaKind: "image" | "video" };
+    shared?: boolean;
+  } | null>(null);
 
   const resetCropState = useCallback(() => {
     setSquareCrop(true);
@@ -64,8 +81,15 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     croppedPixelsRef.current = null;
   }, []);
 
+  /**
+   * Which opening of the dialog this is. A submission started in one (then cancelled) must not
+   * reach into the next one: its late answers are ignored, whatever they say.
+   */
+  const sessionRef = useRef(0);
+
   useEffect(() => {
     if (!open) return;
+    sessionRef.current += 1;
     setFile(null);
     setPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -76,7 +100,15 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     setError(null);
     setVisibility("public");
     resetCropState();
+    progressRef.current = null;
+    setPublished(null);
   }, [open, kind, resetCropState]);
+
+  // A new crop is new pixels to upload — unless the post has already gone out with the old ones.
+  useEffect(() => {
+    const p = progressRef.current;
+    if (p && !p.shared) p.uploaded = undefined;
+  }, [crop, zoom, squareCrop]);
 
   useEffect(() => {
     return () => {
@@ -94,6 +126,9 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
       setCaptionOrTitle("");
       setError(null);
       resetCropState();
+      progressRef.current = null;
+      setPublished(null);
+      sessionRef.current += 1;
     }
     onOpenChange(next);
   };
@@ -125,68 +160,95 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
     }
     setError(null);
     setSaving(true);
+    if (progressRef.current?.file !== file) progressRef.current = { file };
+    const progress = progressRef.current;
+    const session = sessionRef.current;
+    const stale = () => sessionRef.current !== session;
     try {
-      let uploadFile: File = file;
+      if (!progress.uploaded) {
+        let uploadFile: File = file;
 
-      if (file.type.startsWith("image/") && squareCrop) {
-        if (!croppedPixelsRef.current) {
-          setError("Wait a moment for the crop preview to finish loading, or turn off square crop.");
-          setSaving(false);
-          return;
+        if (file.type.startsWith("image/") && squareCrop) {
+          if (!croppedPixelsRef.current) {
+            setError("Wait a moment for the crop preview to finish loading, or turn off square crop.");
+            setSaving(false);
+            return;
+          }
+          uploadFile = await getCroppedImageFile(previewUrl, croppedPixelsRef.current, file.name, {
+            maxEdge: 1920,
+            mimeType: outputMime(file.type),
+          });
+        } else if (file.type.startsWith("image/")) {
+          // Always downscale large images even without crop (avoids multi-MB uploads).
+          uploadFile = await resizeImageFile(previewUrl, file.name, {
+            maxEdge: 1600,
+            mimeType: outputMime(file.type),
+            quality: 0.82,
+          });
         }
-        uploadFile = await getCroppedImageFile(previewUrl, croppedPixelsRef.current, file.name, {
-          maxEdge: 1920,
-          mimeType: outputMime(file.type),
-        });
-      } else if (file.type.startsWith("image/")) {
-        // Always downscale large images even without crop (avoids multi-MB uploads).
-        uploadFile = await resizeImageFile(previewUrl, file.name, {
-          maxEdge: 1600,
-          mimeType: outputMime(file.type),
-          quality: 0.82,
-        });
+
+        const folder = kind === "post" ? "posts" : "reels";
+        const { url, path, error: upErr } = await uploadProfileFeedMedia(uploadFile, folder);
+        if (stale()) return;
+        if (upErr || !url) throw new Error(upErr?.message ?? "Upload failed");
+        progress.uploaded = {
+          url,
+          path: path ?? null,
+          mediaKind: uploadFile.type.startsWith("video/") ? "video" : "image",
+        };
       }
 
-      const folder = kind === "post" ? "posts" : "reels";
-      const { url, path, error: upErr } = await uploadProfileFeedMedia(uploadFile, folder);
-      if (upErr || !url) throw new Error(upErr?.message ?? "Upload failed");
+      const { url, path, mediaKind } = progress.uploaded;
+      // After a feed share, the profile gets what the feed got.
+      const text = published?.text ?? captionOrTitle.trim();
 
-      const mediaKind = uploadFile.type.startsWith("video/") ? ("video" as const) : ("image" as const);
-      const text = captionOrTitle.trim();
-
-      // Publish to the shared feed (feed_media_posts) with the chosen audience.
-      if (path) {
+      // Publish to the shared feed (feed_media_posts) with the chosen audience. A failure is
+      // said, not logged: the profile entry alone is no evidence the post is on the feed.
+      if (path && !progress.shared) {
         const { error: feedErr } = await createFeedMediaPost({
           storagePath: path,
           body: text,
           visibility,
         });
-        if (feedErr) console.error("Feed publish failed:", feedErr.message);
-      }
-      if (kind === "post") {
-        const post: ActivityPost = {
-          id: newId("post"),
-          caption: text,
-          mediaUrl: url,
-          mediaKind,
-        };
-        await onSave({ type: "post", post });
-      } else {
-        const highlight: HighlightEntry = {
-          id: newId("reel"),
-          kind: "clip",
-          title: text,
-          thumbUrl: url,
-          mediaKind,
-        };
-        await onSave({ type: "reel", highlight });
+        if (stale()) return;
+        if (feedErr) throw new Error("Couldn't post it to the feed. Try again — it won't upload twice.");
+        progress.shared = true;
+        setPublished({ text, visibility });
       }
 
+      try {
+        if (kind === "post") {
+          const post: ActivityPost = {
+            id: newId("post"),
+            caption: text,
+            mediaUrl: url,
+            mediaKind,
+          };
+          await onSave({ type: "post", post });
+        } else {
+          const highlight: HighlightEntry = {
+            id: newId("reel"),
+            kind: "clip",
+            title: text,
+            thumbUrl: url,
+            mediaKind,
+          };
+          await onSave({ type: "reel", highlight });
+        }
+      } catch (e) {
+        // The feed already has it: Try again finishes the profile, and posts nothing twice.
+        if (progress.shared) throw new Error("It's on the feed, but couldn't be added to your profile. Try again.");
+        throw e;
+      }
+
+      if (stale()) return;
+      progressRef.current = null;
       handleOpenChange(false);
     } catch (e) {
+      if (stale()) return;
       setError(e instanceof Error ? e.message : "Could not save");
     } finally {
-      setSaving(false);
+      if (!stale()) setSaving(false);
     }
   };
 
@@ -221,6 +283,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
               type="file"
               accept="image/*,video/*"
               className="sr-only"
+              disabled={locked}
               onChange={(e) => {
                 onPickFile(e.target.files);
                 e.target.value = "";
@@ -238,6 +301,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                   </div>
                   <Switch
                     checked={squareCrop}
+                    disabled={locked}
                     onCheckedChange={setSquareCrop}
                     className="data-[state=checked]:bg-emerald-600"
                   />
@@ -246,7 +310,13 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
 
               {isImage && squareCrop ? (
                 <>
-                  <div className="relative h-56 w-full overflow-hidden rounded-xl border border-white/10 bg-black">
+                  <div
+                    className={cn(
+                      "relative h-56 w-full overflow-hidden rounded-xl border border-white/10 bg-black",
+                      locked && "pointer-events-none opacity-80",
+                    )}
+                    aria-disabled={locked || undefined}
+                  >
                     <Cropper
                       image={previewUrl}
                       crop={crop}
@@ -262,6 +332,7 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                   <div className="space-y-1.5">
                     <Label className="text-xs text-slate-400">Zoom</Label>
                     <Slider
+                      disabled={locked}
                       min={100}
                       max={300}
                       step={1}
@@ -292,7 +363,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
             <Label className="text-slate-400">{isPost ? "Caption" : "Title"}</Label>
             {isPost ? (
               <Textarea
-                value={captionOrTitle}
+                value={published?.text ?? captionOrTitle}
+                disabled={locked}
                 onChange={(e) => setCaptionOrTitle(e.target.value)}
                 placeholder="Say something about this post…"
                 rows={3}
@@ -301,7 +373,8 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
               />
             ) : (
               <Input
-                value={captionOrTitle}
+                value={published?.text ?? captionOrTitle}
+                disabled={locked}
                 onChange={(e) => setCaptionOrTitle(e.target.value)}
                 placeholder="e.g. Game highlights"
                 maxLength={120}
@@ -317,10 +390,12 @@ export function AddPostOrReelDialog({ open, onOpenChange, kind, onSave }: Props)
                 <button
                   key={v}
                   type="button"
+                  disabled={locked}
+                  aria-pressed={(published?.visibility ?? visibility) === v}
                   onClick={() => setVisibility(v)}
                   className={cn(
-                    "rounded-lg border px-3 py-2 text-xs font-semibold capitalize transition-colors",
-                    visibility === v
+                    "rounded-lg border px-3 py-2 text-xs font-semibold capitalize transition-colors disabled:cursor-not-allowed",
+                    (published?.visibility ?? visibility) === v
                       ? "border-emerald-500/60 bg-emerald-600/20 text-white"
                       : "border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06]",
                   )}

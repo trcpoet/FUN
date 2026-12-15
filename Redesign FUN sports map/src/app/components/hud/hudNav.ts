@@ -7,7 +7,7 @@ import type { SignInGateAction } from "../SignInGate";
  * from with the Map button. The menu on the map and the menu button on every other page both
  * read this list, so the two can never disagree about what exists or what it is called.
  */
-export type HudItemId = "shop" | "feed" | "nearby" | "train" | "messages" | "alerts" | "settings";
+export type HudItemId = "shop" | "feed" | "nearby" | "train" | "messages" | "saved" | "alerts" | "settings";
 
 export type HudItem = {
   id: HudItemId;
@@ -36,6 +36,7 @@ export const HUD_PRIMARY: readonly HudItem[] = [
 /** The row of small round buttons under the tiles. */
 export const HUD_SECONDARY: readonly HudItem[] = [
   { id: "messages", label: "Messages", hint: "Game chats and DMs", gate: "chat" },
+  { id: "saved", label: "Saved", hint: "Posts, courts, gear", gate: "save" },
   { id: "alerts", label: "Alerts", hint: "Notifications", gate: null, membersOnly: true },
   { id: "settings", label: "Settings", hint: "Account and privacy", gate: null },
 ];
@@ -58,17 +59,18 @@ export type HudAction =
   | { kind: "openMessages" };
 
 /**
- * Map deep links App understands. From another page, Nearby and Messages land on the map with
- * the tracker or the inbox already open, because both live over the world, not on a page.
+ * Messages live over the world, not on a page: from another page they land on the map with the
+ * inbox open. Nearby has a page of its own, which the tracker's "See all" also opens.
  */
-export const MAP_NEARBY_PATH = "/?nearby=1";
 export const MAP_INBOX_PATH = "/?inbox=1";
+export const NEARBY_PAGE_PATH = "/nearby";
 
 const PATHS: Record<Exclude<HudItemId, "train">, string> = {
   shop: "/shop",
   feed: "/feed",
-  nearby: MAP_NEARBY_PATH,
+  nearby: NEARBY_PAGE_PATH,
   messages: MAP_INBOX_PATH,
+  saved: "/feed/saved",
   alerts: "/feed?tab=notifications",
   settings: "/profile?settings=1",
 };

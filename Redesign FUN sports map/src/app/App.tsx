@@ -18,6 +18,7 @@ import { NearbyTracker } from "./components/hud/NearbyTracker";
 import { LazyGameMenu, preloadGameMenu } from "./components/hud/LazyGameMenu";
 import { useHudNavigation } from "./components/hud/useHudNavigation";
 import { MAP_INBOX_PATH, type HudItemId } from "./components/hud/hudNav";
+import { parseNearHint } from "./lib/gameFocusLink";
 import { summarizeNearby } from "./lib/nearbyTracker";
 import { venueSelectionFromProperties } from "./lib/venueSelection";
 import type { SportsVenueGeoJSON } from "./lib/sportsVenueTypes";
@@ -77,7 +78,8 @@ import { sportEmoji } from "../lib/sportVisuals";
 import type { GameRow, MapNoteRow } from "../lib/supabase";
 import { filterGamesVisibleOnMap, isGameInLiveWindow } from "../lib/mapGameTimer";
 import { useStableItems } from "../lib/stableItems";
-import { gameMatchesFilters, countMatchingGames, deriveDefaultFiltersFromProfile, gameVisibleToViewer } from "./lib/gameFilters";
+import { gameMatchesFilters, countMatchingGames, deriveDefaultFiltersFromProfile, gameVisibleToViewer, parseRequirements } from "./lib/gameFilters";
+import { SAME_GENDER_MATCH_TYPE } from "../lib/gamePreferenceOptions";
 import { readLocationVisibility, writeLocationVisibility, type LocationVisibilityMode } from "../lib/locationVisibility";
 import { readFollowedIds, writeFollowedIds } from "../lib/localFollows";
 import { profileAuthPath, returnToForGame, returnToForNote, returnToForVenue } from "../lib/guestAccess";
@@ -445,12 +447,22 @@ export default function App() {
    * again and opens it.
    */
   const focusLookupRef = useRef<string | null>(null);
+  /**
+   * The game a link opened. Shown even when the map's preferences — filters, a sport search, Live —
+   * would hide it, so the card the person asked for actually opens; never past who may see it.
+   */
+  const [pinnedGameId, setPinnedGameId] = useState<string | null>(null);
+  /** Each focus link is its own attempt: a give-up timer belongs to the attempt that set it. */
+  const focusAttemptRef = useRef(0);
+  const focusGiveUpTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(focusGiveUpTimerRef.current), []);
 
   // Deep link from Feed → map game focus.
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const gid = params.get("focusGameId");
     if (!gid) return;
+    setPinnedGameId(gid);
     const game = games.find((g) => g.id === gid);
     if (!game) {
       // Not loaded *yet* is not the same as off the map: on a cold start the list
@@ -459,19 +471,31 @@ export default function App() {
       if (nearbyLoading) return;
       if (focusLookupRef.current === gid) return;
       focusLookupRef.current = gid;
+      window.clearTimeout(focusGiveUpTimerRef.current);
+      const attempt = ++focusAttemptRef.current;
       const giveUp = () => {
         const qs = new URLSearchParams(window.location.search);
-        // Found meanwhile, or the person has moved on: nothing to say.
-        if (focusLookupRef.current !== gid || window.location.pathname !== "/" || qs.get("focusGameId") !== gid) {
+        // Found meanwhile, superseded by another link (even to the same game), or the person has
+        // moved on: nothing to say.
+        if (
+          focusAttemptRef.current !== attempt ||
+          focusLookupRef.current !== gid ||
+          window.location.pathname !== "/" ||
+          qs.get("focusGameId") !== gid
+        ) {
           return;
         }
         focusLookupRef.current = null;
         toast("That game isn't on the map anymore", { description: "It may have ended or been removed." });
         qs.delete("focusGameId");
+        qs.delete("near");
         qs.delete("chat");
         navigate({ pathname: "/", search: qs.toString() ? `?${qs.toString()}` : "" }, { replace: true });
       };
-      void getGameLatLng(gid).then((coords) => {
+      // A link that says where the game is (Nearby's cards) needs no lookup — and a guest can't
+      // make one: `get_game_lat_lng` is for members.
+      const near = parseNearHint(params.get("near"));
+      void (near ? Promise.resolve(near) : getGameLatLng(gid)).then((coords) => {
         if (focusLookupRef.current !== gid) return;
         if (!coords) {
           giveUp();
@@ -481,11 +505,12 @@ export default function App() {
         handleCenterOnCoords(coords);
         // Located but never loaded (ended, cancelled, not visible to you): say so
         // rather than leave the map silently somewhere else.
-        window.setTimeout(giveUp, 12_000);
+        focusGiveUpTimerRef.current = window.setTimeout(giveUp, 12_000);
       });
       return;
     }
     focusLookupRef.current = null;
+    window.clearTimeout(focusGiveUpTimerRef.current);
     // Ensure venues + notes fetch around the deep-linked point (otherwise the map can look empty).
     setMapSearchLocation({ lat: game.lat, lng: game.lng });
     setMapSearchLocationName(game.location_label?.trim() || null);
@@ -519,6 +544,7 @@ export default function App() {
       params.delete("chat");
     }
     params.delete("focusGameId");
+    params.delete("near");
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : "" }, { replace: true });
   }, [games, nearbyLoading, location.pathname, location.search, navigate]);
 
@@ -852,9 +878,14 @@ export default function App() {
    * the map with a hint. Uses the viewer's own position, which is the only spot
    * this link can mean.
    */
+  const hostHandledRef = useRef<string | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get("host") !== "1") return;
+    // `?host=1` opens the create sheet for a game, `?host=note` for a map note (the feed's composer).
+    const hostKind = params.get("host");
+    if (hostKind !== "1" && hostKind !== "note") return;
+    // Once per link: a new position must not open the sheet a second time.
+    if (hostHandledRef.current === location.key) return;
     const strip = () => {
       params.delete("host");
       navigate(
@@ -862,13 +893,22 @@ export default function App() {
         { replace: true },
       );
     };
-    const here = realUserCoordsRef.current;
+    const here = userCoords ?? lastKnownCoords ?? null;
     if (!here) {
+      // No fix yet: keep the request, and this runs again when one arrives. Only when the
+      // position can't be had does the link give up — and then it says why.
+      if (!locationError) return;
+      hostHandledRef.current = location.key;
+      toast(hostKind === "note" ? "Couldn't drop a note here" : "Couldn't start a game here", {
+        description: "Turn on location — a note and a game are pinned where you are.",
+      });
       strip();
       return;
     }
+    hostHandledRef.current = location.key;
     void (async () => {
-      if (!(await ensureSession("create"))) {
+      // A guest signs in and comes back to this same request, which then opens the sheet.
+      if (!(await ensureSession(hostKind === "note" ? "note" : "create", `/?host=${hostKind}`))) {
         strip();
         return;
       }
@@ -876,11 +916,11 @@ export default function App() {
       setCreateGameLocationLabel(null);
       setCreateGameSource("here");
       setCreateFromVenue(null);
-      setCreateGameKind("game");
+      setCreateGameKind(hostKind === "note" ? "note" : "game");
       setCreateGameOpen(true);
       strip();
     })();
-  }, [location.pathname, location.search, navigate, ensureSession]);
+  }, [location.pathname, location.search, location.key, navigate, ensureSession, userCoords, lastKnownCoords, locationError]);
 
 
   const reloadJoinedGameIds = useCallback(async () => {
@@ -1200,11 +1240,25 @@ export default function App() {
   // re-derived on the 60s tick, and this array is a dependency of MapboxMap's
   // marker effects — so without this, a minute passing rebuilt every DOM marker
   // and its React root to redraw exactly what was already on screen.
+  const pinnedGame = useMemo(() => {
+    if (!pinnedGameId) return null;
+    const g = games.find((x) => x.id === pinnedGameId);
+    if (!g || !gameVisibleToViewer(g, currentUserId, followedIds)) return null;
+    // The preferences are bypassed; the rule isn't — a "Same gender" game needs a gender on file.
+    if (parseRequirements(g.requirements).matchType === SAME_GENDER_MATCH_TYPE && viewerGender == null) return null;
+    return filterGamesVisibleOnMap([g], Date.now()).length > 0 ? g : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedGameId, games, currentUserId, followedIds, viewerGender, mapMinuteEpoch]);
+  // A pin is one viewer's: a sign-out or another account starts without it.
+  useEffect(() => {
+    setPinnedGameId(null);
+  }, [currentUserId]);
+
   const mapGames = useStableItems(
-    useMemo(
-      () => (liveNowOpen ? liveStripGames : displayGames),
-      [liveNowOpen, liveStripGames, displayGames]
-    )
+    useMemo(() => {
+      const base = liveNowOpen ? liveStripGames : displayGames;
+      return pinnedGame && !base.some((g) => g.id === pinnedGame.id) ? [...base, pinnedGame] : base;
+    }, [liveNowOpen, liveStripGames, displayGames, pinnedGame])
   );
 
   // ---- The game HUD: the Orb's menu, the Nearby tracker, the player badge ----
@@ -1268,7 +1322,7 @@ export default function App() {
     [venueFc],
   );
 
-  // From another page's menu: `/?nearby=1` opens the tracker, `/?inbox=1` the messenger.
+  // Links into the map: `/?nearby=1` opens the tracker, `/?inbox=1` the messenger (the menu uses it from pages).
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const wantsNearby = params.has("nearby");
@@ -1582,7 +1636,7 @@ export default function App() {
                   loading={venuesFetchLoading || venueFc == null}
                   onOpenVenue={openVenueFromTracker}
                   onOpenGame={handleOpenGameFromCard}
-                  onSeeAll={currentUserId ? () => navigate("/feed/venues") : undefined}
+                  onSeeAll={() => navigate("/nearby")}
                 />
               </div>
             </div>

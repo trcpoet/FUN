@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HUD_PRIMARY,
   MAP_INBOX_PATH,
-  MAP_NEARBY_PATH,
+  NEARBY_PAGE_PATH,
   badgeText,
   hudItemsFor,
   resolveHudAction,
@@ -15,9 +15,9 @@ describe("hudItemsFor", () => {
 
   it("hides account-only items from guests but keeps the gated ones visible", () => {
     const guest = hudItemsFor(true);
-    expect(guest.secondary.map((i) => i.id)).toEqual(["messages", "settings"]);
+    expect(guest.secondary.map((i) => i.id)).toEqual(["messages", "saved", "settings"]);
     expect(guest.primary.map((i) => i.id)).toContain("feed");
-    expect(hudItemsFor(false).secondary.map((i) => i.id)).toEqual(["messages", "alerts", "settings"]);
+    expect(hudItemsFor(false).secondary.map((i) => i.id)).toEqual(["messages", "saved", "alerts", "settings"]);
   });
 });
 
@@ -48,12 +48,17 @@ describe("resolveHudAction", () => {
     expect(resolveHudAction("messages", { isGuest: false, surface: "map" })).toEqual({ kind: "openMessages" });
     expect(resolveHudAction("nearby", { isGuest: false, surface: "page" })).toEqual({
       kind: "navigate",
-      to: MAP_NEARBY_PATH,
+      to: NEARBY_PAGE_PATH,
     });
     expect(resolveHudAction("messages", { isGuest: false, surface: "page" })).toEqual({
       kind: "navigate",
       to: MAP_INBOX_PATH,
     });
+  });
+
+  it("opens Saved for members and asks a guest to sign in for it", () => {
+    expect(resolveHudAction("saved", { isGuest: false, surface: "map" })).toEqual({ kind: "navigate", to: "/feed/saved" });
+    expect(resolveHudAction("saved", { isGuest: true, surface: "page" })).toEqual({ kind: "gate", action: "save", returnTo: "/feed/saved" });
   });
 
   it("says Train is coming rather than opening an empty screen", () => {

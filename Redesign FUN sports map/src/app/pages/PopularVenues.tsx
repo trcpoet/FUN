@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
-import { Loader2, Radio } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router";
+import { Loader2, Radio, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { useApproxLocation } from "../../hooks/useGeolocation";
 import { useGoBack } from "../../hooks/useGoBack";
 import { cachedAsync, cachePeek } from "../../lib/requestCache";
-import { FEED_TTL_MS, venuesKey } from "../../lib/feedQueries";
+import { FEED_TTL_MS, feedQueries, nearbyGamesKey, nearbyVenuesKey } from "../../lib/feedQueries";
+import { useQuery } from "../../hooks/useCachedQuery";
+import { gameVisibleToViewer } from "../lib/gameFilters";
 import { useAuth } from "../contexts/AuthContext";
 import { fetchSportsVenuesFromDb } from "../lib/sportsVenues";
-import { rankHotPickVenues, pickActiveVenues, type HotPickVenue } from "../lib/hotPicks";
+import { rankHotPickVenues, pickActiveVenues, splitGamesByLiveness, type HotPickVenue } from "../lib/hotPicks";
 import { partitionGamesByVenue } from "../lib/venueActivity";
 import { VENUE_GAME_LIST_RADIUS_METERS } from "../map/mapConfig";
-import { fetchMySavedVenues, getGamesNearby, toggleSavedVenue } from "../../lib/api";
+import { fetchGamesNearPoint, fetchMySavedVenues, toggleSavedVenue } from "../../lib/api";
+import type { GameRow } from "../../lib/supabase";
 import { reverseGeocodeLabel } from "../../lib/geocoding";
 import { primaryVenueSportSuffix } from "../lib/venueSportIcon";
 import { SPORTS_CATALOG } from "../../lib/sportsCatalog";
@@ -21,6 +24,22 @@ import { VenuePosterCard, VenuePosterSkeleton } from "../components/cards/VenueP
 import { TogglePill } from "../components/cards/Pill";
 import { venuePagePath } from "../../lib/venuePath";
 import { prefetchChunk } from "../../lib/staleChunk";
+import { GameEventCard } from "../components/cards/GameEventCard";
+import { SignInGate } from "../components/SignInGate";
+import { cn } from "../components/ui/utils";
+import { venueMatchesQuery } from "../lib/venueSearch";
+import { useLoadMoreSentinel } from "../../hooks/useLoadMoreSentinel";
+import { gameFocusPath } from "../lib/gameFocusLink";
+
+/**
+ * A games read: whose (a member's read can list games only they may see) and where (a read for
+ * another place is never shown as this place's games, even while its replacement fails).
+ */
+type GameRead = { viewer: string | null; at: string | null; games: GameRow[]; readAt: number };
+const NO_GAMES: GameRow[] = [];
+const NO_FOLLOWS: Set<string> = new Set();
+/** A failed saved-list read tries again on its own, after these waits, and when the device is back online. */
+const SAVED_RETRY_MS = [5_000, 15_000, 45_000];
 
 /**
  * The page opens on every venue within 25 km — all of them, since the read stopped
@@ -84,35 +103,62 @@ function groupVenuesBySport(venues: HotPickVenue[]): VenueGroup[] {
  * worth the trip, which is the actual job of this page; the rest is a tap away.
  */
 const GROUP_PREVIEW_COUNT = 6;
-/** With one sport picked, the grid grows a page at a time. */
+/** With one sport picked, or a search typed, the grid grows a page at a time as you scroll. */
 const FILTERED_PAGE = 12;
 
 /**
- * Popular Venues, laid out like the DevEvent reference's event listing: a light-ray
- * hero, a sport filter, then poster cards — "Happening now" first, then the nearest of
- * each sport. A card opens the venue's place panel on the map.
+ * Nearby — the page behind the map's Nearby tracker ("See all"), and what Popular Venues
+ * became. Open to guests: venues are public, and games come through the guest-safe read
+ * (what, where, when, how many — never who). Venues: "Happening now", then the nearest of
+ * each sport; Games: live now, then coming up. A venue card opens the venue's own page.
  */
 export default function PopularVenues() {
   const navigate = useNavigate();
   const { coords, unavailable } = useApproxLocation();
   const { user } = useAuth();
   const userId = user?.id ?? null;
-  const goBack = useGoBack("/feed");
+  const goBack = useGoBack("/");
   const [radiusKm, setRadiusKm] = useState(START_RADIUS_KM);
   /** Where the current list was centred: a ring only extends a list around the same point. */
   const centerKey = coords ? `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}` : null;
   // The first ring's ranking from last time, if there is one: a revisit opens on the
   // grid while it refreshes, rather than on placeholders.
-  const [venues, setVenues] = useState<HotPickVenue[]>(
-    () => (coords && cachePeek<HotPickVenue[]>(venuesKey(userId, coords, START_RADIUS_KM))) || [],
+  const [venueRows, setVenueRows] = useState<HotPickVenue[]>(
+    () => (coords && cachePeek<HotPickVenue[]>(nearbyVenuesKey(coords, START_RADIUS_KM))) || [],
   );
+  /**
+   * Games are read apart from venues, so neither failure hides the other: a directory still
+   * renders without games, and games still list when the directory can't load.
+   */
+  const [gameRead, setGameRead] = useState<GameRead | null>(() => {
+    const hit = coords ? cachePeek<GameRow[]>(nearbyGamesKey(userId, coords, START_RADIUS_KM)) : undefined;
+    return hit ? { viewer: userId, at: centerKey, games: hit, readAt: Date.now() } : null;
+  });
+  const [gamesLoading, setGamesLoading] = useState(false);
+  const [gamesFailed, setGamesFailed] = useState(false);
+  const [gamesRetry, setGamesRetry] = useState(0);
+  // Only the signed-in viewer's own read, for this place, is ever shown. After a sign-out (or a
+  // switch of account, or a move) the last read is withheld on the very next render, before its
+  // replacement lands.
+  const gamesCurrent = gameRead != null && gameRead.viewer === userId && gameRead.at === centerKey;
+  // Discovery rules, as on the map: a member's read can carry friends-only and invite-only games
+  // the server didn't filter; show only what this viewer may discover.
+  const following = useQuery(userId ? feedQueries.following(userId) : null, FEED_TTL_MS);
+  const followedIds = following.data ?? NO_FOLLOWS;
+  /** Who you follow couldn't be read: friends-only games stay hidden (fail closed), and we say so. */
+  const followingFailed = userId != null && following.error != null && following.data === undefined;
+  const games = useMemo(
+    () => (gamesCurrent ? gameRead.games.filter((g) => gameVisibleToViewer(g, userId, followedIds)) : NO_GAMES),
+    [gamesCurrent, gameRead, userId, followedIds],
+  );
+  const gamesReadAt = gamesCurrent ? gameRead.readAt : 0;
   const [loading, setLoading] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
   const [placeLabel, setPlaceLabel] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   /** The first fetch has settled, so an empty list means "none", not "not yet". */
   const [loadedOnce, setLoadedOnce] = useState(
-    () => coords != null && cachePeek(venuesKey(userId, coords, START_RADIUS_KM)) !== undefined,
+    () => coords != null && cachePeek(nearbyVenuesKey(coords, START_RADIUS_KM)) !== undefined,
   );
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -132,9 +178,42 @@ export default function PopularVenues() {
   const [expanded, setExpanded] = useState<Map<string, number>>(new Map());
   /** How many cards the single-sport grid shows. */
   const [filteredShown, setFilteredShown] = useState(FILTERED_PAGE);
-  /** Venues the member has saved; null until known, so a bookmark never flickers. */
-  const [savedIds, setSavedIds] = useState<Set<string> | null>(null);
+  /**
+   * Venues the member has saved, and whose list it is; null until known, so a bookmark never
+   * flickers. Read through `savedIds`, which shows a list only to the account it belongs to.
+   */
+  const [saved, setSaved] = useState<{ viewer: string; ids: Set<string> } | null>(null);
+  const savedIds = userId && saved?.viewer === userId ? saved.ids : null;
+  /** A guest reached for the bookmark: ask for an account, then come back here. */
+  const [saveGate, setSaveGate] = useState(false);
 
+  /** Venues or games, in the URL so Back and a shared link keep it. */
+  const [params, setParams] = useSearchParams();
+  const view: "venues" | "games" = params.get("view") === "games" ? "games" : "venues";
+  const setView = (next: "venues" | "games") =>
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        if (next === "games") p.set("view", "games");
+        else p.delete("view");
+        return p;
+      },
+      { replace: true },
+    );
+  const [query, setQuery] = useState("");
+  const searching = query.trim().length > 0;
+  // Each game is attached once, to its nearest venue, over the whole list. Same 120 m discovery
+  // radius the venue panel lists games at — not the tighter 42 m absorb radius, which is about
+  // pins covering each other on the map.
+  const venues = useMemo(() => {
+    if (games.length === 0) return venueRows;
+    const { anchored } = partitionGamesByVenue(games, venueRows, VENUE_GAME_LIST_RADIUS_METERS, gamesReadAt);
+    return anchored.size ? venueRows.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v)) : venueRows;
+  }, [venueRows, games, gamesReadAt]);
+  const matched = useMemo(
+    () => (searching ? venues.filter((v) => venueMatchesQuery(v, query)) : venues),
+    [venues, query, searching],
+  );
   const groups = useMemo(() => groupVenuesBySport(venues), [venues]);
   const active = useMemo(() => pickActiveVenues(venues, now), [venues, now]);
   // Cards in the sport grids only care about live-or-not, so round the clock down and let
@@ -178,50 +257,31 @@ export default function PopularVenues() {
     let cancelled = false;
     setLoading(true);
 
-    // Games are advisory: if the RPC fails the page still renders as a place directory, which
-    // is the whole point of having place quality as the always-on layer. Venues are not: a
-    // failed read throws, so it is never cached as "nothing here".
-    void cachedAsync(venuesKey(userId, coords, radiusKm), FEED_TTL_MS, async () => {
-      const [outcome, gamesResult] = await Promise.all([
-        // Every venue in the circle — or, past the first, only the new ring.
-        fetchSportsVenuesFromDb({
-          lat: coords.lat,
-          lng: coords.lng,
-          radiusKm,
-          minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
-        }),
-        getGamesNearby(coords.lat, coords.lng, radiusKm).catch(() => ({ data: null, error: null })),
-      ]);
+    // Venue rows are public, so every viewer shares this entry. A failed read throws, so it is
+    // never cached as "nothing here".
+    void cachedAsync(nearbyVenuesKey(coords, radiusKm), FEED_TTL_MS, async () => {
+      // Every venue in the circle — or, past the first, only the new ring.
+      const outcome = await fetchSportsVenuesFromDb({
+        lat: coords.lat,
+        lng: coords.lng,
+        radiusKm,
+        minRadiusKm: extending ? radiusKm - RADIUS_STEP_KM : 0,
+      });
       // "empty" and "uncached" are answers (nothing imported here yet); "unavailable" is not.
       if (outcome.status === "unavailable") throw new Error(outcome.error);
       const ring = rankHotPickVenues(outcome.status === "ok" ? outcome.geojson : null, { center: coords });
-
       // A ring lies wholly outside the list it extends, so appending keeps nearest-first.
       const known = new Set(before.map((v) => v.id));
-      const merged = [
-        ...before.map((v) => (v.games.length ? { ...v, games: [] } : v)),
-        ...ring.filter((v) => !known.has(v.id)),
-      ];
-
-      // Over the whole list, not just the ring: a game is attached once, to its nearest venue.
-      // Same 120 m discovery radius the venue panel lists games at — not the tighter 42 m
-      // absorb radius, which is about pins covering each other on the map.
-      const { anchored } = partitionGamesByVenue(
-        gamesResult?.data ?? [],
-        merged,
-        VENUE_GAME_LIST_RADIUS_METERS,
-        Date.now(),
-      );
-      return merged.map((v) => (anchored.has(v.id) ? { ...v, games: anchored.get(v.id)! } : v));
+      return [...before, ...ring.filter((v) => !known.has(v.id))];
     })
-      .then((withGames) => {
+      .then((list) => {
         if (cancelled) return;
-        listRef.current = { centerKey, radiusKm, venues: withGames };
+        listRef.current = { centerKey, radiusKm, venues: list };
         // The end is an empty ring — never "the count stopped growing", which the old
         // 1,000-row cap made happen in every dense area — or the furthest ring there is.
-        if (extending && withGames.length <= before.length) setReachedEnd(true);
+        if (extending && list.length <= before.length) setReachedEnd(true);
         if (radiusKm >= MAX_RADIUS_KM) setReachedEnd(true);
-        setVenues(withGames);
+        setVenueRows(list);
         setLoadFailed(false);
       })
       .catch(() => {
@@ -242,45 +302,108 @@ export default function PopularVenues() {
     return () => {
       cancelled = true;
     };
-  }, [coords?.lat, coords?.lng, centerKey, radiusKm, userId, retryNonce]);
+  }, [coords?.lat, coords?.lng, centerKey, radiusKm, retryNonce]);
 
-  // Which venues the member has saved: their own list, once — a member saves a handful, while
-  // the page lists thousands, so sending every id on the page to ask about each was backwards.
+  // Games in the same circle, through the guest-safe pair (`pickReadRpc`): a guest reads the
+  // wrapper that names no one. Read per viewer, and a failure is a failure, never "no games".
   useEffect(() => {
-    if (!userId) return;
+    if (!coords) return;
+    const viewer = userId;
+    const at = centerKey;
     let cancelled = false;
-    void fetchMySavedVenues(500).then(({ data }) => {
-      if (!cancelled) setSavedIds(new Set(data.map((r) => r.venue_id)));
-    });
+    setGamesLoading(true);
+    void cachedAsync(nearbyGamesKey(viewer, coords, radiusKm), FEED_TTL_MS, async () => {
+      const { data, error } = await fetchGamesNearPoint(coords.lat, coords.lng, radiusKm);
+      if (error) throw error;
+      return data;
+    })
+      .then((list) => {
+        if (cancelled) return;
+        setGameRead({ viewer, at, games: list, readAt: Date.now() });
+        setGamesFailed(false);
+      })
+      .catch(() => {
+        if (!cancelled) setGamesFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setGamesLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [coords?.lat, coords?.lng, centerKey, radiusKm, userId, gamesRetry]);
 
+  // Which venues the member has saved: their own list, once — a member saves a handful, while
+  // the page lists thousands, so sending every id on the page to ask about each was backwards.
+  // Unknown stays unknown — an empty set would show every saved venue as unsaved — so the
+  // bookmarks wait, and a failed read tries again by itself rather than needing a reload.
+  const [savedAttempt, setSavedAttempt] = useState(0);
+  useEffect(() => {
+    if (!userId) return;
+    const viewer = userId;
+    const version = savedVersionRef.current;
+    let cancelled = false;
+    let timer: number | undefined;
+    const again = () => {
+      if (!cancelled) setSavedAttempt((n) => n + 1);
+    };
+    void fetchMySavedVenues(500).then(({ data, error }) => {
+      if (cancelled) return;
+      if (!error) {
+        // A bookmark changed while this read was out: what's on screen is newer — keep it.
+        if (savedVersionRef.current !== version && saved?.viewer === viewer) return;
+        setSaved({ viewer, ids: new Set(data.map((r) => r.venue_id)) });
+        return;
+      }
+      const wait = SAVED_RETRY_MS[savedAttempt];
+      if (wait !== undefined) timer = window.setTimeout(again, wait);
+    });
+    window.addEventListener("online", again);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", again);
+    };
+  }, [userId, savedAttempt]);
+
+  /** Toggles in flight, by account and venue: one at a time per bookmark. */
   const savingRef = useRef<Set<string>>(new Set());
-  const toggleSave = useCallback(async (venueId: string) => {
-    if (savingRef.current.has(venueId)) return;
-    savingRef.current.add(venueId);
-    // Optimistic: the bookmark is the feedback, so it must not wait on a round-trip.
-    let next = false;
-    setSavedIds((prev) => {
-      const s = new Set(prev ?? []);
-      next = !s.has(venueId);
-      if (next) s.add(venueId);
-      else s.delete(venueId);
-      return s;
-    });
-    const { saved, error } = await toggleSavedVenue(venueId);
-    savingRef.current.delete(venueId);
-    setSavedIds((prev) => {
-      const s = new Set(prev ?? []);
-      const confirmed = error ? !next : saved;
-      if (confirmed) s.add(venueId);
-      else s.delete(venueId);
-      return s;
-    });
-    if (error) toast.error("Couldn't save that", { description: error.message });
-  }, []);
+  /** Bumped by every toggle: a list read that overlapped one is older than what's on screen. */
+  const savedVersionRef = useRef(0);
+  const toggleSave = useCallback(
+    async (venueId: string) => {
+      const viewer = userId;
+      if (!viewer) return;
+      const key = `${viewer}:${venueId}`;
+      if (savingRef.current.has(key)) return;
+      savingRef.current.add(key);
+      savedVersionRef.current += 1;
+      // Only this account's list changes, and only while it is still the one on screen.
+      const update = (fn: (ids: Set<string>) => void) =>
+        setSaved((prev) => {
+          if (!prev || prev.viewer !== viewer) return prev;
+          const ids = new Set(prev.ids);
+          fn(ids);
+          return { viewer, ids };
+        });
+      // Optimistic: the bookmark is the feedback, so it must not wait on a round-trip.
+      let next = false;
+      update((ids) => {
+        next = !ids.has(venueId);
+        if (next) ids.add(venueId);
+        else ids.delete(venueId);
+      });
+      const result = await toggleSavedVenue(venueId);
+      savingRef.current.delete(key);
+      update((ids) => {
+        const confirmed = result.error ? !next : result.saved;
+        if (confirmed) ids.add(venueId);
+        else ids.delete(venueId);
+      });
+      if (result.error) toast.error("Couldn't save that", { description: result.error.message });
+    },
+    [userId],
+  );
 
   const lookFurther = () => {
     if (loading || reachedEnd) return;
@@ -300,12 +423,29 @@ export default function PopularVenues() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const savedFor = (id: string): boolean | null => (savedIds ? savedIds.has(id) : null);
+  // A guest has nothing saved, and that is known: the bookmark shows, and asks for an account.
+  const savedFor = (id: string): boolean | null => (!userId ? false : savedIds ? savedIds.has(id) : null);
   const selectedGroup = filter === "all" ? null : groups.find((g) => g.key === filter) ?? null;
-  const onToggleSave = userId ? toggleSave : undefined;
+  const askToSave = useCallback(() => setSaveGate(true), []);
+  const onToggleSave = userId ? toggleSave : askToSave;
 
-  const toolbar =
-    groups.length > 1 ? (
+  // One sport, or a search: a flat grid that grows as you scroll (DevEvent's and Snapgram's
+  // Explore). "All" keeps its per-sport previews, which a tap expands.
+  const paged = searching ? matched : selectedGroup?.venues ?? null;
+  const hasMore = paged != null && paged.length > filteredShown;
+  const moreRef = useLoadMoreSentinel(() => setFilteredShown((n) => n + FILTERED_PAGE), hasMore, filteredShown);
+  useEffect(() => setFilteredShown(FILTERED_PAGE), [query]);
+
+  const { live: liveGames, upcoming: upcomingGames } = useMemo(
+    () => splitGamesByLiveness(games, {}, coarseNow),
+    [games, coarseNow],
+  );
+  // What the Games tab lists — live and coming up, not the ones that have ended.
+  const gameCount = liveGames.length + upcomingGames.length;
+  const openGame = useCallback((g: GameRow) => navigate(gameFocusPath(g)), [navigate]);
+
+  const sportPills =
+    view === "venues" && !searching && groups.length > 1 ? (
       <div
         role="group"
         aria-label="Filter by sport"
@@ -322,23 +462,90 @@ export default function PopularVenues() {
           </TogglePill>
         ))}
       </div>
-    ) : undefined;
+    ) : null;
+
+  const toolbar = (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 sm:gap-3">
+        <label className="relative flex min-w-0 flex-1 items-center">
+          <span className="sr-only">Search venues or sports</span>
+          <Search className="pointer-events-none absolute left-3.5 size-4 text-slate-400" aria-hidden />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (view !== "venues") setView("venues");
+            }}
+            placeholder="Search venues or sports"
+            className="h-11 w-full appearance-none rounded-full border border-white/10 bg-white/[0.04] pl-10 pr-10 text-base text-white placeholder:text-slate-500 focus:border-primary/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:text-sm [&::-webkit-search-cancel-button]:appearance-none"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="absolute right-1.5 grid size-8 place-items-center rounded-full text-slate-400 hover:text-white"
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          ) : null}
+        </label>
+        <div role="tablist" aria-label="Show" className="grid w-40 shrink-0 grid-cols-2 rounded-full bg-white/[0.05] p-1 sm:w-56">
+          {(["venues", "games"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              role="tab"
+              aria-selected={view === v}
+              onClick={() => setView(v)}
+              className={cn(
+                "h-9 rounded-full font-display text-xs font-bold transition-colors sm:text-sm",
+                view === v ? "bg-primary text-primary-foreground" : "text-slate-300 hover:text-white",
+              )}
+            >
+              {v === "venues" ? "Venues" : `Games${gameCount ? ` ${gameCount}` : ""}`}
+            </button>
+          ))}
+        </div>
+      </div>
+      {sportPills}
+    </div>
+  );
 
   return (
     <EventPageShell
-      title="Popular Venues"
+      title="Nearby"
       subtitle={
         <>
-          Courts, fields and pools near {placeLabel ?? "you"} — what&apos;s on now first, then the nearest
+          Courts, fields and games near {placeLabel ?? "you"} — what&apos;s on now first, then the nearest
           of each sport.
         </>
       }
       placeLabel={placeLabel}
       onBack={goBack}
-      backLabel="Back to Explore"
+      backLabel="Back to the map"
+      backToMap
       toolbar={toolbar}
     >
-      {unavailable ? (
+      <SignInGate action={saveGate ? "save" : null} returnTo="/nearby" onClose={() => setSaveGate(false)} />
+      {view === "games" && !unavailable ? (
+        <GamesView
+          live={liveGames}
+          upcoming={upcomingGames}
+          nowMs={now}
+          loading={!gamesCurrent && !gamesFailed}
+          failed={gamesFailed && gameCount === 0}
+          refreshing={gamesLoading}
+          onRetry={() => {
+            setGamesRetry((n) => n + 1);
+            if (followingFailed) following.refetch();
+          }}
+          followingFailed={followingFailed}
+          onRetryFollowing={following.refetch}
+          onOpen={openGame}
+        />
+      ) : unavailable ? (
         <div className="rounded-xl bg-amber-500/10 px-4 py-3 text-sm text-amber-100/90">
           Turn on location to find venues near you.
         </div>
@@ -367,6 +574,36 @@ export default function PopularVenues() {
         </div>
       ) : (
         <div className="space-y-16">
+          {searching ? (
+            <EventGridSection
+              id="venues-search-heading"
+              title={matched.length ? "Results" : "No matches"}
+              icon={<Search className="size-5 text-primary" />}
+              count={matched.length}
+            >
+              {matched.length === 0 ? (
+                <p className="text-sm text-slate-400">
+                  Nothing named or sorted under &ldquo;{query.trim()}&rdquo; within {radiusKm} km. Try a sport, or look further.
+                </p>
+              ) : (
+                <ul className={EVENT_GRID}>
+                  {matched.slice(0, filteredShown).map((v) => (
+                    <li key={v.id}>
+                      <VenuePosterCard
+                        venue={v}
+                        nowMs={coarseNow}
+                        onOpen={openVenue}
+                        saved={savedFor(v.id)}
+                        onToggleSave={onToggleSave}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </EventGridSection>
+          ) : null}
+          {!searching ? (
+          <>
           {/*
             "Happening now" is a promotion, not a move: these venues still appear under their
             sport below. When nothing is on it isn't rendered and the page is a place directory.
@@ -415,12 +652,7 @@ export default function PopularVenues() {
                   </li>
                 ))}
               </ul>
-              {selectedGroup.venues.length > filteredShown ? (
-                <ShowMore
-                  label={`Show ${Math.min(FILTERED_PAGE, selectedGroup.venues.length - filteredShown)} more`}
-                  onClick={() => setFilteredShown((n) => n + FILTERED_PAGE)}
-                />
-              ) : null}
+              {/* The next page loads as this comes into view. */}
             </EventGridSection>
           ) : (
             groups.map((g) => {
@@ -463,6 +695,14 @@ export default function PopularVenues() {
               );
             })
           )}
+          </>
+          ) : null}
+
+          {hasMore ? (
+            <div ref={moreRef} className="flex justify-center py-2" aria-hidden>
+              <Loader2 className="size-5 animate-spin text-primary/70" />
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-center py-4">
             {loading ? (
@@ -481,6 +721,106 @@ export default function PopularVenues() {
         </div>
       )}
     </EventPageShell>
+  );
+}
+
+/** Games around you, live first — the same cards Games near you uses, for guests too. */
+function GamesView({
+  live,
+  upcoming,
+  nowMs,
+  loading,
+  failed,
+  refreshing,
+  onRetry,
+  followingFailed = false,
+  onRetryFollowing,
+  onOpen,
+}: {
+  live: GameRow[];
+  upcoming: GameRow[];
+  nowMs: number;
+  /** No read for this viewer yet. */
+  loading: boolean;
+  /** The read failed and there is nothing to show: say so, never "no games". */
+  failed: boolean;
+  refreshing: boolean;
+  onRetry: () => void;
+  /** Who you follow couldn't be read, so friends-only games are hidden for now. */
+  followingFailed?: boolean;
+  onRetryFollowing?: () => void;
+  onOpen: (game: GameRow) => void;
+}) {
+  const followingNotice = followingFailed ? (
+    <p className="rounded-xl bg-white/[0.04] px-4 py-3 text-sm text-slate-300">
+      Couldn&apos;t check who you follow, so games only friends can see are hidden for now.{" "}
+      {onRetryFollowing ? (
+        <button type="button" onClick={onRetryFollowing} className="font-semibold text-primary hover:underline">
+          Try again
+        </button>
+      ) : null}
+    </p>
+  ) : null;
+  if (failed) {
+    return (
+      <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
+        <p className="text-sm font-bold text-slate-200">Couldn&apos;t load games</p>
+        <p className="mt-1 text-sm text-slate-400">Check your connection and try again.</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={refreshing}
+          className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-full bg-white/[0.08] px-5 text-sm font-semibold text-white transition-colors hover:bg-white/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:opacity-60"
+        >
+          {refreshing ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (loading) {
+    return (
+      <div className={EVENT_GRID} role="status" aria-label="Loading games">
+        {[0, 1, 2].map((i) => (
+          <VenuePosterSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  if (live.length === 0 && upcoming.length === 0) {
+    return (
+      <div className="space-y-4">
+      {followingNotice}
+      <div className="rounded-xl bg-surface-1 px-5 py-10 text-center">
+        <p className="text-sm font-bold text-slate-200">No games around here yet</p>
+        <p className="mt-1 text-sm text-slate-400">Host one from the map and the players nearby will see it.</p>
+      </div>
+      </div>
+    );
+  }
+  const grid = (list: GameRow[]) => (
+    <ul className={EVENT_GRID}>
+      {list.map((g) => (
+        <li key={g.id}>
+          <GameEventCard game={g} nowMs={nowMs} onOpen={() => onOpen(g)} />
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="space-y-16">
+      {followingNotice}
+      {live.length > 0 ? (
+        <EventGridSection id="games-live-heading" title="Live now" icon={<Radio className="size-5 text-alert" />} count={live.length}>
+          {grid(live)}
+        </EventGridSection>
+      ) : null}
+      {upcoming.length > 0 ? (
+        <EventGridSection id="games-upcoming-heading" title="Coming up" count={upcoming.length}>
+          {grid(upcoming)}
+        </EventGridSection>
+      ) : null}
+    </div>
   );
 }
 

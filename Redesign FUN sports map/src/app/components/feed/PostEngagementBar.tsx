@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Heart, Loader2, MessageCircle, Send, Share2 } from "lucide-react";
 import { cn } from "../ui/utils";
 import {
@@ -7,6 +7,7 @@ import {
   getPostEngagement,
   togglePostLike,
   type FeedPostComment,
+  type PostEngagement,
 } from "../../../lib/feedPosts";
 
 function relShort(iso: string): string {
@@ -18,16 +19,20 @@ function relShort(iso: string): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-/** Like + comment thread + share for a feed media post. Fetches counts on mount. */
+/**
+ * Like + comment thread + share for a feed media post. Fetches counts on mount — unless the
+ * row already brought them (`get_feed_page`), which saves three reads per photo.
+ */
 export function PostEngagementBar(props: {
   postId: string;
   shareUrl?: string | null;
   caption?: string | null;
+  initial?: PostEngagement;
 }) {
-  const { postId, shareUrl, caption } = props;
-  const [likeCount, setLikeCount] = useState(0);
-  const [commentCount, setCommentCount] = useState(0);
-  const [liked, setLiked] = useState(false);
+  const { postId, shareUrl, caption, initial } = props;
+  const [likeCount, setLikeCount] = useState(initial?.likeCount ?? 0);
+  const [commentCount, setCommentCount] = useState(initial?.commentCount ?? 0);
+  const [liked, setLiked] = useState(initial?.likedByMe ?? false);
   const [busyLike, setBusyLike] = useState(false);
   const [open, setOpen] = useState(false);
   const [comments, setComments] = useState<FeedPostComment[]>([]);
@@ -35,8 +40,27 @@ export function PostEngagementBar(props: {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [shared, setShared] = useState(false);
+  /** A like of ours on its way: the server's next numbers are about to change, so keep ours. */
+  const likingRef = useRef(false);
+
+  // A refreshed row (the card stays mounted, same post) brings newer numbers: take them.
+  const freshLikes = initial?.likeCount;
+  const freshComments = initial?.commentCount;
+  const freshLiked = initial?.likedByMe;
+  // Comments: always the newest count — a like of ours doesn't change it.
+  useEffect(() => {
+    if (freshComments !== undefined) setCommentCount(freshComments);
+  }, [freshComments]);
+  // Likes: not while our own like is on its way — a row read before it lands would undo it; the
+  // next refresh after it settles brings the agreed numbers.
+  useEffect(() => {
+    if (freshLikes === undefined || likingRef.current) return;
+    setLikeCount(freshLikes);
+    setLiked(Boolean(freshLiked));
+  }, [freshLikes, freshLiked]);
 
   useEffect(() => {
+    if (initial) return;
     let cancelled = false;
     void getPostEngagement(postId).then((e) => {
       if (cancelled) return;
@@ -52,10 +76,12 @@ export function PostEngagementBar(props: {
   const like = async () => {
     if (busyLike) return;
     setBusyLike(true);
+    likingRef.current = true;
     const next = !liked;
     setLiked(next);
     setLikeCount((c) => Math.max(0, c + (next ? 1 : -1)));
     const err = await togglePostLike(postId, next);
+    likingRef.current = false;
     setBusyLike(false);
     if (err) {
       setLiked(!next);

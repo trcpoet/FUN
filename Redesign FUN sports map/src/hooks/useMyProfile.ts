@@ -92,6 +92,8 @@ export function useMyProfile() {
     gender: me?.gender ?? null,
     discoverableForMatching: me?.discoverableForMatching ?? false,
     loading: query.loading,
+    /** A real copy is in hand (cached or fresh). Before this every field is a default — never write back from it. */
+    ready: me != null,
     error: query.error?.message ?? null,
     refetch,
     setAvatar,
