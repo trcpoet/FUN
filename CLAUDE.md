@@ -31,6 +31,8 @@ VITE_MAPBOX_ACCESS_TOKEN=<mapbox token>
 VITE_SUPABASE_URL=<supabase url>
 VITE_SUPABASE_ANON_KEY=<supabase anon key>
 VITE_SENTRY_DSN=<optional; crash reporting via src/lib/errorReporting.ts, off when unset>
+VITE_POSTHOG_KEY=<optional; PostHog error tracking via the same file, off when unset — errors only, no analytics>
+VITE_POSTHOG_HOST=<optional; PostHog ingestion host, https://us.i.posthog.com by default>
 VITE_MAPBOX_STYLE_URL=<optional; overrides the basemap style>
 VITE_PUBLIC_ORIGIN=<optional, build-time; absolute origin for share cards and the sitemap — falls back to Vercel's own URL, then root-relative>
 ```
@@ -121,7 +123,7 @@ functions, grants). Regenerate it after applying anything:
 | **Backend** | Supabase (Postgres + PostgREST + Realtime) |
 | **Forms** | React Hook Form |
 | **Charts** | Recharts |
-| **Errors** | Sentry (`@sentry/react`), loaded lazily, off when `VITE_SENTRY_DSN` is unset |
+| **Errors** | Sentry (`@sentry/react`) and PostHog error tracking (`posthog-js`), each loaded lazily, each off when its key (`VITE_SENTRY_DSN`, `VITE_POSTHOG_KEY`) is unset |
 | **Deploy** | Vercel (SPA + serverless `/api/` routes) |
 
 ### Data Flow at Scale
